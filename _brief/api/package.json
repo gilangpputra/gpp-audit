@@ -1,0 +1,36 @@
+{
+  "name": "pesantren-os-api",
+  "version": "1.0.0",
+  "description": "Pesantren OS — Multi-tenant SaaS API (Hono + Drizzle + PostgreSQL)",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup src/index.ts --format esm --outDir dist --no-splitting",
+    "start": "node dist/index.js",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx src/scripts/migrate.ts",
+    "db:studio": "drizzle-kit studio",
+    "tenant:create": "tsx src/scripts/create-tenant.ts",
+    "seed:admin": "tsx src/scripts/seed-admin.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.0",
+    "@hono/zod-validator": "^0.7.6",
+    "bcrypt": "^5.1.0",
+    "dotenv": "^16.4.0",
+    "drizzle-orm": "^0.36.0",
+    "hono": "^4.6.0",
+    "jose": "^5.9.0",
+    "pg": "^8.13.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/bcrypt": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.11.0",
+    "drizzle-kit": "^0.27.0",
+    "tsup": "^8.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0"
+  }
+}

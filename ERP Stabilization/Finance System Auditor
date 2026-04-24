@@ -1,0 +1,2645 @@
+ERP Finance Implementation Trace Map — Pesantren OS
+LOOP 1: PPSB Funds (Formulir Payment)
+Modules/Pages:
+
+apps/portal/src/pages/daftar/DaftarPage.tsx — Step5Konfirmasi payment simulation
+apps/panel/src/pages/ppsb/PembatalanPage.tsx — refund flow
+Stores: None. All writes direct to db.
+
+DB Entities:
+
+db.calonSantri[] — created on submit
+db.pendaftaran[] — status: SUBMITTED
+db.dokumenPendaftaran[]
+db.tagihan[] — type FORMULIR, status PAID (only if biayaFormulir > 0)
+db.pembayaran[]
+db.jurnalAkuntansi[]
+Services/Routes: None. Portal runs at port 5173. Panel at 5174. Separate localStorage.
+
+Journal Events Triggered:
+
+
+Condition: biayaFormulir > 0 AND paymentDone === true
+  debit:  1001 (Kas Tunai)
+  kredit: 4004 (Pendapatan Lain-lain)
+  refType: 'biaya_formulir_ppsb'
+  refId: tagihanId
+Handoff to Next Loop: None within portal. On Supabase, PPSB panel would read the submitted pendaftaran and begin verification. Currently: portal data does not reach panel.
+
+Gaps:
+
+simulatePay() is a pure setTimeout(1800ms) — no actual payment validation, no VA number, no QRIS scan. paymentDone is set unconditionally after 1.8 seconds.
+Portal and panel share no data at runtime — db is a separate in-memory instance at each port.
+kredit: '4004' (Pendapatan Lain-lain) is used instead of a dedicated formulir revenue account. Inconsistent with COA intent.
+simulatePay() sets paymentDone regardless of metodeBayar — QRIS, VA, and Transfer all behave identically at the UI level with no differentiation.
+LOOP 2: Student Billing (SPP & Tagihan)
+Modules/Pages:
+
+apps/panel/src/pages/finance/tabs/TagihanTab.tsx — list, generate
+apps/panel/src/pages/finance/components/CatatPembayaranModal.tsx — commit payment
+apps/panel/src/pages/finance/components/KonfirmasiTransferModal.tsx — confirm manual transfer
+apps/portal/src/pages/ortu/TagihanOrtuPage.tsx — ortu upload bukti
+Stores: None. Direct db mutations in component handlers.
+
+DB Entities:
+
+db.tagihan[] — StatusTagihan: UNPAID/PARTIAL/PAID/OVERDUE/WAIVED
+db.pembayaran[]
+db.wallet[] (WalletSantri) — debited if metode=WALLET
+db.jurnalAkuntansi[]
+db.tagihan[].buktiTransfer — inline object for transfer upload/confirmation state
+Journal Events Triggered (CatatPembayaranModal.commitPembayaran):
+
+
+Debit mapping:
+  Tunai  → 1001 (Kas Tunai)
+  Transfer → 1002 (Bank BSI)
+  QRIS   → 1002 (Bank BSI)
+  VA     → 1002 (Bank BSI)
+  Wallet → 2101 (Wallet Santri — liability cleared)
+
+Kredit mapping:
+  SPP          → 1101 (Piutang SPP)
+  UANG_PANGKAL → 1102 (Piutang UP)
+  ASRAMA       → 1101
+  FORMULIR     → 1101
+  SERAGAM      → 1101
+  BUKU         → 1101
+  KEGIATAN     → 1101
+  [fallback]   → 4004
+  refType: 'pembayaran_tagihan'
+
+Journal Events Triggered (KonfirmasiTransferModal.handleKonfirmasi):
+  debit:  1002 (Bank BSI)
+  kredit: UANG_PANGKAL?'1102' : '1101'
+  refType: 'pembayaran_tagihan'
+Atomic Pattern: 4-write snapshot rollback in commitPembayaran:
+
+tagihan.nominal_dibayar, status
+pembayaran push
+wallet deduction (if WALLET)
+jurnalAkuntansi push
+persistDb() called after all 4 writes succeed.
+
+Handoff to Next Loop: Wallet deduction feeds Loop 5/6. Journal feeds Loop 10.
+
+Gaps:
+
+COA kredit inconsistency: CatatPembayaranModal maps SPP kredit to 1101 (Piutang SPP — asset account). Correct double-entry requires: when payment received, debit cash, kredit revenue (4001). Debiting cash and krediting a receivable only clears the receivable — it means there must have been a prior entry: debit 1101, kredit 4001 at invoice creation. That prior accrual journal does NOT exist anywhere in code. SPP tagihan creation (at onboarding or auto-generate) writes no journal.
+kwitansiCounter (export let kwitansiCounter = 1) is not in persistDb/loadDb — receipt numbers reset to 1 on every page refresh.
+VA payment flow: simulatePay() in CatatPembayaranModal is also a setTimeout(2000ms) — no real VA check, no webhook. After timeout, handlePaymentComplete() calls commitPembayaran() automatically.
+handleTolak() in KonfirmasiTransferModal sets buktiTransfer.status = 'ditolak' and tagihan.status = 'UNPAID' — but does NOT call persistDb() inside the catch block of handleTolak. The try block also has no explicit persistDb call — looking at the code, handleTolak itself calls persistDb() after mutation. Rollback on catch only restores in-memory state; already-persisted data from a prior session is not affected.
+TagihanOrtuPage upload bukti transfer writes buktiTransfer to the ortu-side db instance (port 5173 localStorage), which is invisible to panel.
+LOOP 3: Payment Gateway Flow
+Modules/Pages:
+
+apps/panel/src/pages/payment-gateway/MetodePGPage.tsx
+apps/panel/src/pages/payment-gateway/TransaksiPGPage.tsx
+apps/panel/src/pages/payment-gateway/ReconciliationPage.tsx
+apps/panel/src/pages/payment-gateway/LaporanPGPage.tsx
+Stores: None. Components read/write db directly.
+
+DB Entities:
+
+db.metodePembayaranPG[] — 7 providers (VA BCA/Mandiri/BRI, QRIS, GoPay, OVO, DANA)
+db.transaksiPG[] — StatusTransaksiPG: MENUNGGU/DIBAYAR/KADALUARSA/DIBATALKAN
+db.reconciliationLog[]
+Journal Events Triggered: NONE.
+
+Handoff to Next Loop: Intended to feed Loop 2 (when a PG transaction is confirmed, the corresponding tagihan should be marked PAID and journal written). This handoff is entirely absent.
+
+Gaps:
+
+PG is a completely isolated simulation module. No connection exists between transaksiPG and db.tagihan, db.pembayaran, or db.jurnalAkuntansi.
+"Konfirmasi Bayar" in TransaksiPGPage sets trx.status = 'DIBAYAR' only — no downstream financial writes.
+"Test Koneksi" in MetodePGPage is a setTimeout(1500ms) that sets testResult to {success: true} unconditionally.
+reconciliationLog tracks mock success/failure rates but does not reconcile against any real transaction or bank entry.
+No jurnalAkuntansi is ever created for any PG transaction — all PG revenue is invisible to the general ledger.
+LOOP 4: Bank Reconciliation
+Modules/Pages:
+
+apps/panel/src/pages/finance/rekon-bank/UploadMutasiPage.tsx — drag-drop CSV simulation
+apps/panel/src/pages/finance/rekon-bank/MatchingPage.tsx — auto/manual match
+apps/panel/src/pages/finance/rekon-bank/SelisihPage.tsx — adjustments
+apps/panel/src/pages/finance/rekon-bank/ExceptionPage.tsx — exception workflow
+Stores: None. Direct db mutations.
+
+DB Entities:
+
+db.mutasiBankDummy[] — pre-seeded with matchStatus: 'matched'|'unmatched'|'exception'
+db.rekonException[] — StatusRekonException: Open/InReview/Resolved/Diabaikan
+db.jurnalManual[] — separate from db.jurnalAkuntansi
+Journal Events Triggered:
+
+
+MatchingPage: NONE — matching updates mutasiBankDummy[].matchStatus only
+SelisihPage BuatJurnalModal: Creates jurnalManual entry (status: 'Draft')
+  NOT written to jurnalAkuntansi
+ExceptionPage: Status transitions only (InReview→Resolved/Diabaikan)
+Handoff to Next Loop: None. jurnalManual (Draft) does not post to the general ledger.
+
+Gaps:
+
+No journal created on match. When a bank debit of Rp 750,000 is matched to a tagihan payment, there is no accounting entry confirming that cash (1002) has been received. The jurnalAkuntansi entry from CatatPembayaranModal already records this — but if the source was a manual transfer confirmed via KonfirmasiTransferModal, the reconciliation step is entirely cosmetic.
+SelisihPage creates jurnalManual (Draft), not jurnalAkuntansi. jurnalManual is a separate array used only by JurnalManualPage. It is not posted to the ledger until manually approved there. No auto-posting path exists.
+mutasiBankDummy is pre-seeded with matchStatus — the "auto-match" animation in MatchingPage runs on entries already marked matched in the seed data. No actual matching algorithm exists.
+CSV upload in UploadMutasiPage reads a hardcoded dummy file string and parses it with format-detection regex. No actual file is read.
+LOOP 5: Wallet Top-Up
+Modules/Pages:
+
+apps/panel/src/pages/finance/tabs/WalletTab.tsx — TopUpModal (staf-side)
+apps/portal/src/pages/ortu/WalletOrtuPage.tsx — portal-side simulation
+Stores: None.
+
+DB Entities:
+
+db.wallet[] (WalletSantri) — .saldo incremented
+db.wallet[].mutasi[] (MutasiWallet inline) — tipe: 'masuk'
+db.jurnalAkuntansi[]
+No db.transaksiWallet[] entry is created at top-up — only panel-side POS spending creates TransaksiWallet records.
+
+Journal Events Triggered:
+
+
+TopUpModal.handleSimpan():
+  debit:  Transfer?'1002':'1001'
+  kredit: '2101' (Wallet Santri — liability increases)
+  refType: 'topup_wallet'
+  refId: mutId (MutasiWallet id)
+Atomic Pattern: Snapshot of saldo, updated_at, mutasi[], jurnalLen. Try/catch rollback restores all four.
+
+Handoff to Next Loop: Wallet saldo feeds Loop 6 (POS spending).
+
+Gaps:
+
+No transaksiWallet record at top-up. POS spending creates both MutasiWallet (in wallet.mutasi[]) AND TransaksiWallet (in db.transaksiWallet[]). Top-up only creates MutasiWallet. This asymmetry means transaksiWallet is not a complete ledger of wallet movements.
+Portal top-up (WalletOrtuPage) simulates with a modal and setTimeout — no db write, no journal, runs in separate localStorage instance.
+Liability accounting is correct (kredit 2101 increases liability when cash received). However, when wallet is spent, commerceStore.createTransaksi() debits 2101 (decreasing liability) and credits 4008 (revenue). This is correct. But no offsetting asset entry exists — the cash that "funded" 2101 on top-up debited 1001/1002, but when the wallet is spent, only 2101↔4008 journal is written. The cash movement at POS is not re-recorded (correct — it was already recorded at top-up).
+LOOP 6: Wallet Spending → POS Settlement
+Modules/Pages:
+
+apps/panel/src/pages/commerce/pos/KasirPage.tsx — orchestrator
+apps/panel/src/pages/commerce/pos/PosWalletSearch.tsx — NIS/name lookup
+apps/panel/src/pages/commerce/pos/PosVoidModal.tsx — void UI
+apps/panel/src/pages/commerce/outlet/ShiftPage.tsx — Z-Read, shift close
+Stores: commerceStore (useCommerceStore) — createTransaksi(), voidTransaksi()
+
+DB Entities:
+
+db.transaksiPOS[] — StatusTransaksiPOS: SELESAI/DIBATALKAN
+db.itemTransaksi[]
+db.wallet[] — .saldo decremented (WALLET payment)
+db.wallet[].mutasi[] — tipe: 'keluar'
+db.transaksiWallet[] — tipe: DEBIT (WALLET payment only)
+db.stok[] or db.produk[].stok — decremented per item
+db.konsinyasiItem[].stok_terjual — incremented for consignment items
+db.transaksiKonsinyasi[] — created for each konsinyasi item sold
+db.jurnalAkuntansi[]
+db.posCounter[] — daily nomorUrut sequence
+Journal Events Triggered:
+
+Sale (createTransaksi, if !offline_origin):
+
+
+debit:  WALLET?'2101' : '1001'   (QRIS and TUNAI both → 1001; no QRIS-specific account)
+kredit: '4008' (Pendapatan Unit Usaha)
+refType: 'penjualan_pos'
+refId: transaksiId
+Void (handleVoid in KasirPage):
+
+
+debit:  '4008' (reverses revenue)
+kredit: WALLET?'2101' : VA/Transfer?'1002' : '1001'
+refType: 'void_pos'
+refId: transaksiId
+Offline mode: offline_origin: true on TransaksiPOS → journal is skipped entirely at sale time. The "Sync Offline" button calls handleSyncOffline() which creates the journal then sets koreksiDimasukkan: true.
+
+Handoff to Next Loop: transaksiKonsinyasi entries feed Loop 8. Shift Z-Read triggers generateRekonsKomisi().
+
+Gaps:
+
+QRIS is treated as Tunai (debit 1001). QRIS settlement lands in a payment aggregator account, not in cash. Should debit a "QRIS Receivable" or "Payment Gateway Account" (could reuse 1002 or a dedicated account).
+stok_terjual on konsinyasiItem is incremented but never decremented on void. voidTransaksi() does stok += qty for each item (correct) but does NOT check if the item was konsinyasi and decrement stok_terjual. This means consignment tracking overstates sales after a void.
+Wallet limit check uses limitPerTransaksi and limitHarian from db.wallet[0] (first wallet in array), not from the specific santri's wallet. This is a bug — all santri share the same limit config.
+No transaksiWallet created for non-WALLET payment — correct by design. But transaksiWallet for WALLET payments records keterangan: 'POS ' + trx.nomorStruk — nomorStruk is generated as POS-${counter.count.toString().padStart(4,'0')} which resets daily.
+LOOP 7: Procurement → Margin
+Modules/Pages:
+
+apps/panel/src/pages/procurement/PRFormPage.tsx
+apps/panel/src/pages/procurement/POFormPage.tsx
+apps/panel/src/pages/procurement/PenerimaanFormPage.tsx — stock receipt
+apps/panel/src/pages/procurement/PembayaranPage.tsx — supplier payment
+apps/panel/src/pages/commerce/produksi/BakeryProduksiPage.tsx — batch production
+apps/panel/src/pages/commerce/laporan/LaporanMarginPage.tsx — margin reporting
+Stores: commerceStoreProduksi (spread into useCommerceStore) — konfirmasiBatchSelesai()
+
+DB Entities:
+
+db.purchaseRequest[], db.purchaseRequestItem[]
+db.purchaseOrder[], db.purchaseOrderItem[]
+db.penerimaanBarang[], db.penerimaanBarangItem[]
+db.bahanBaku[] — .stok incremented at receiving
+db.mutasiBahanBaku[]
+db.hutangDagang[] — created at receiving
+db.pembayaranSupplier[], db.pembayaranSupplierDetail[]
+db.batchProduksi[]
+db.wasteLogProduksi[]
+db.jurnalAkuntansi[] — production and waste only
+Journal Events Triggered:
+
+At PenerimaanBarang (receiving): NONE.
+
+At PembayaranSupplier (supplier payment): NONE.
+
+At konfirmasiBatchSelesai (production complete):
+
+
+debit:  '5010' (HPP Produksi / COGS)
+kredit: '1202' (Persediaan Bahan Baku)
+refType: 'produksi_batch'
+refId: batchId
+At approveWasteLogProduksi:
+
+
+debit:  '5011' (Biaya Waste)
+kredit: '1202' (Persediaan Bahan Baku)
+refType: 'waste_produksi'
+refId: wasteId
+Handoff to Next Loop: Finished produk.stok feeds Loop 6 (POS sales).
+
+Gaps:
+
+No journal at receiving (PenerimaanFormPage). World-standard entry: debit 1202 (Persediaan), kredit 2103 (Hutang Dagang). Missing entirely.
+No journal at supplier payment (PembayaranPage). World-standard entry: debit 2103 (Hutang Dagang), kredit 1001/1002 (Kas/Bank). Missing entirely.
+PR→PO workflow approval sets status = 'MENUNGGU_APPROVAL' then 'DIKIRIM' based on RBAC (MANAJER_PRODUKSI role required) — but the PO is mutated directly in the component, not through a store action. No audit trail entry is written for PO approval.
+selesaikanOrderMTO() (Made-to-Order FC) produces the same stock decrement as konfirmasiBatchSelesai() but writes no journal. MTO production has no accounting trace.
+Margin calculation in LaporanMarginPage is computed from produk.hargaModal (a field on the product) vs hargaJual — hargaModal is seed data, not derived from actual procurement costs. Actual bahan baku cost per batch is not backfilled to hargaModal.
+LOOP 8: Consignment Commission Settlement
+Modules/Pages:
+
+apps/panel/src/pages/commerce/outlet/ShiftPage.tsx — Z-Read triggers generateRekonsKomisi()
+apps/panel/src/pages/commerce/outlet/generateRekonsKomisi.ts — pure function
+apps/panel/src/pages/commerce/konsinyasi/KomisiHarianPage.tsx — approve rekons
+apps/panel/src/pages/commerce/konsinyasi/BayarKomisiModal.tsx — pay commission
+apps/panel/src/pages/commerce/konsinyasi/HutangKomisiPage.tsx — outstanding commission queue
+Stores: commerceStore (for createTransaksi which creates transaksiKonsinyasi entries)
+
+DB Entities:
+
+db.transaksiKonsinyasi[] — one per konsinyasi item sold in POS
+db.rekonsKomisiHarian[] — generated per shift Z-Read, status: MENUNGGU_APPROVAL/DISETUJUI/DIBAYAR
+db.pembayaranKomisi[]
+db.mitraKonsinyasi[].totalHutangKomisi — accumulated liability
+db.jurnalAkuntansi[]
+Journal Events Triggered:
+
+At POS sale (inside createTransaksi — per konsinyasi item):
+transaksiKonsinyasi push only. No journal at sale time for commission accrual.
+
+At BayarKomisiModal.handleSimpan():
+
+
+Per mitra (proportional split):
+  debit:  '2102' (Hutang Komisi Konsinyasi)
+  kredit: TUNAI?'1001':'1002'
+  refType: 'komisi_konsinyasi' (note: should be 'pembayaran_komisi' per types)
+  refId: pembayaranKomisiId
+Commission accrual path:
+
+POS sale → transaksiKonsinyasi push + konsinyasiItem.stok_terjual++
+Shift Z-Read → generateRekonsKomisi() → RekonsKomisiHarian (MENUNGGU_APPROVAL) — aggregates items from shift's transaksiPOS
+Kepala Unit approves → rekons.status = 'DISETUJUI' + mitra.totalHutangKomisi += komisiNet
+BayarKomisiModal → PembayaranKomisi push + journal debit 2102 kredit 1001/1002 + mitra.totalHutangKomisi -= komisiMitra
+Gaps:
+
+No journal at commission accrual (step 3 — approve). When kepala unit approves the daily rekons and totalHutangKomisi increases, no journal is written. World-standard entry: debit 5xxx (Biaya Komisi), kredit 2102 (Hutang Komisi). The liability account 2102 increases with no offsetting expense recognition.
+refType: 'komisi_konsinyasi' is used in BayarKomisiModal but the JurnalAkuntansi.refType union in types.ts lists both 'komisi_konsinyasi' and 'komisi_harian' and 'pembayaran_komisi'. Usage is inconsistent.
+Void fix gap: When a POS transaction is voided (handleVoid), the journal reversal is written (debit 4008, kredit 1001/2101). But transaksiKonsinyasi records for konsinyasi items in the voided transaction are NOT deleted or reversed, and konsinyasiItem.stok_terjual is not decremented. The next Z-Read will include these voided-but-unreversed konsinyasi entries.
+generateRekonsKomisi() reads transaksiPOS filtered by shiftId — but shiftId linkage on transaksiPOS depends on db.shiftAktif being set correctly when the transaction is created. If the shift was not opened before the first transaction, shiftId may be null, causing those transactions to be excluded from rekons.
+LOOP 9: Refund / Reversal Flows
+Modules/Pages:
+
+apps/panel/src/pages/ppsb/PembatalanPage.tsx — PPSB cancellation/refund
+apps/panel/src/pages/commerce/pos/KasirPage.tsx + PosVoidModal.tsx — POS void
+apps/panel/src/pages/finance/components/KonfirmasiTransferModal.tsx — transfer rejection
+Stores: None (direct db). commerceStore.voidTransaksi() for POS.
+
+DB Entities:
+
+PPSB: db.pengajuanPembatalan[], db.jurnalAkuntansi[]
+POS Void: db.transaksiPOS[].status, db.wallet[], db.jurnalAkuntansi[]
+Transfer Reject: db.tagihan[].buktiTransfer.status, db.tagihan[].status
+Journal Events Triggered:
+
+PPSB Refund (prosesRefund — if nominalRefund > 0):
+
+
+debit:  '4004' (Pendapatan Lain-lain — reversed)
+kredit: '1001' (Kas — cash paid out)
+refType: 'refund_pembatalan'
+refId: pembatalanId
+POS Void (handleVoid in KasirPage):
+
+
+debit:  '4008' (Pendapatan Unit Usaha — reversed)
+kredit: WALLET?'2101' : VA/Transfer?'1002' : '1001'
+refType: 'void_pos'
+refId: transaksiId
+Wallet restored: wallet.saldo += total + MutasiWallet(masuk, label: 'Void — [nomorStruk]')
+
+Transfer Reject (handleTolak in KonfirmasiTransferModal):
+No journal. tagihan.status = 'UNPAID', buktiTransfer.status = 'ditolak'. No financial entry.
+
+Gaps:
+
+PPSB refund does not reverse the original tagihan or pembayaran. After prosesRefund(), db.tagihan for the formulir fee remains with status: 'PAID' and db.pembayaran entry remains. Only a new journal entry is written. The GL shows both the original revenue entry AND the reversal — correct for double-entry — but the tagihan record itself is misleading (shows PAID with no indication of refund).
+PPSB refund does not update db.pendaftaran[].status. The cancellation is SELESAI in pengajuanPembatalan, but the pendaftaran record remains at SUBMITTED or AKTIF. No MENGUNDURKAN_DIRI or DIBATALKAN status is set on the pendaftaran record.
+POS Void for TUNAI/QRIS triggers a journal but adds a UI warning that "physical cash return is done manually by cashier." The journal entry records the reversal, but no cash-out tracking exists in the system. TUNAI void creates a theoretical credit to 1001 that doesn't correspond to any physical cash tracking.
+POS Void does not decrement konsinyasiItem.stok_terjual (as noted in Loop 8). The stock (produk.stok) is correctly restored, but konsinyasi sales tracking is not reversed.
+Transfer rejection (handleTolak) restores tagihan.status = 'UNPAID' but the buktiTransfer object persists with status: 'ditolak' — the ortu's upload is rejected but there is no notification mechanism and no way for ortu to re-upload without the panel removing the buktiTransfer object.
+No void capability for non-POS transactions. There is no reversal path for CatatPembayaranModal payments (Tunai/QRIS walk-in). Once commitPembayaran succeeds, the only correction path would be a manual journal entry.
+LOOP 10: Period Closing / Ledger Posting
+Modules/Pages:
+
+apps/panel/src/pages/finance/akuntansi/PeriodeAkuntansiPage.tsx — open/close periods
+apps/panel/src/pages/finance/akuntansi/JurnalManualPage.tsx — manual journals + approval
+apps/panel/src/pages/finance/akuntansi/JurnalOtomatisPage.tsx — view auto-journals
+apps/panel/src/pages/finance/akuntansi/BukuBesarPage.tsx — general ledger view
+apps/panel/src/pages/finance/laporan/NeracaPage.tsx — balance sheet
+apps/panel/src/pages/finance/laporan/ArusKasPage.tsx
+Stores: None.
+
+DB Entities:
+
+db.periodeAkuntansi[] — StatusPeriode: Buka/Tutup
+db.jurnalAkuntansi[] — all auto-journals from Loops 1–9
+db.jurnalManual[] — separate array, status: Draft/Disetujui
+db.chartOfAccounts[] — 36 accounts
+Journal Events Triggered (Period Close):
+
+
+PeriodeAkuntansiPage.handleToggle() — close path:
+  Sets period.status = 'Tutup'
+  Sets period.closedAt = now()
+  Sets period.closedBy = 'staf-001'  ← HARDCODED, not dynamic session
+  Captures period.snapshotSaldo = {
+    kas: sum(db.wallet[].saldo),       ← this is WALLET saldo, not cash account balance
+    piutang: sum of UNPAID/PARTIAL tagihan remaining
+  }
+  NO closing journal entries created
+JurnalManual posting path:
+
+JurnalManualPage approves jurnalManual entries (status Draft→Disetujui)
+Disetujui jurnalManual is never written to jurnalAkuntansi — it stays in jurnalManual array
+BukuBesarPage reads only db.jurnalAkuntansi — approved manual journals do not appear in the general ledger
+Ledger read path:
+
+BukuBesarPage: filters db.jurnalAkuntansi by akun code and period date range
+NeracaPage: computes balances by summing jurnalAkuntansi debits/kredits per account group
+LaporanLabaRugiPage: same source
+jurnalManual is excluded from all ledger/report calculations
+Gaps:
+
+No closing journal entries. Period closing in any standard accounting system requires: debit all revenue accounts (4xxx), kredit 3xxx (Retained Earnings) and debit 3xxx, kredit all expense accounts (5xxx/6xxx). This zero-resets income/expense accounts for the new period. No such entries are generated.
+closedBy is hardcoded 'staf-001' — does not use the authenticated session user.
+snapshotSaldo.kas captures sum(wallet[].saldo) — this is the sum of all student wallet liabilities (2101), not the cash balance from account 1001. The snapshot is semantically incorrect.
+CLOSING_CHECKLIST array is UI-only. The checklist items (e.g., "Semua jurnal manual disetujui", "Rekonsiliasi bank selesai") are rendered as checkboxes with local state — they are not validated against actual data. The period can be closed even if there are unmatched bank entries, unapproved manual journals, or open exceptions.
+jurnalManual (Disetujui) never posts to jurnalAkuntansi. The two arrays are parallel and disconnected. BukuBesarPage, NeracaPage, and ArusKasPage read only jurnalAkuntansi. All adjusting journal entries entered via JurnalManualPage are invisible in all financial reports.
+Opening balance carry-forward does not exist. When a new period opens, there is no mechanism to post the closing balance of 1xxx (asset) and 2xxx (liability) accounts as opening entries for the new period.
+Summary Gap Matrix
+Loop	Critical Gap	Severity
+1 PPSB	Portal and panel share no runtime data; simulatePay is unconditional setTimeout	🔴
+2 Billing	kwitansiCounter not persisted; kredit maps to 1101 (receivable) with no prior accrual journal	🔴
+3 Payment GW	Zero connection to tagihan, pembayaran, or jurnalAkuntansi — fully isolated simulation	🔴
+4 Bank Rekon	No journal on match; selisih journal stays in Draft jurnalManual (invisible to GL)	🔴
+5 Wallet Top-Up	No transaksiWallet at top-up; portal top-up writes no db	🟡
+6 POS Settlement	QRIS debits cash (1001) not aggregator account; void does not reverse stok_terjual konsinyasi	🟡
+7 Procurement	No journal at receiving or supplier payment — entire procurement cycle is off-ledger	🔴
+8 Consignment	No accrual journal when commission approved; void does not reverse transaksiKonsinyasi	🟡
+9 Refund	PPSB refund does not revert tagihan/pendaftaran status; no void path for walk-in payments	🟡
+10 Closing	No closing entries; jurnalManual never posts to GL; snapshotSaldo is semantically wrong; checklist is UI-only	🔴
+
+
+
+
+Bro… ini bagus. Ini bukan output ngasal. Ini audit serius.
+
+Dan jujur, sekarang kelihatan jelas apa yang arsitektural, apa yang simulasi-only, apa yang go-live risk.
+
+GAP ANALYSIS V1 (review gue)
+
+Gue bagi 4 kategori:
+
+I. TEMUAN PALING BESAR (bukan bug kecil)
+1. Ada split antara "simulasi flow" vs "financial truth"
+
+Ini pola dominan.
+
+Muncul di:
+
+Loop 1 PPSB
+Loop 3 PG
+Loop 4 Bank recon
+
+Masalahnya:
+UI seolah flow ada,
+tapi settlement truth belum ada.
+
+Ini bukan defect kecil.
+
+Ini architecture gap.
+
+Risk:
+
+🔴 tinggi
+
+2. Ada subledger jalan, tapi GL posting putus
+
+Repeated pattern:
+
+procurement
+manual journal
+bank recon adjustments
+commission accrual
+
+activity ada
+ledger posting enggak.
+
+Ini dangerous.
+
+Root issue:
+
+Subledger ↔ General Ledger handoff broken.
+
+Massive.
+
+3. Liability vs revenue treatment mostly matang…
+
+tapi ada accrual logic bolong.
+
+Especially:
+
+SPP receivable accrual missing
+commission accrual missing
+procurement AP accrual missing
+
+Pattern:
+event kedua ada
+event pertama gak ada.
+
+half-entry accounting.
+
+Very important.
+
+II. BROKEN HANDOFFS (yang gue anggap paling penting)
+
+Ini yang lo minta broken links.
+
+Handoff A
+PPSB → Panel Enrollment
+
+putus.
+
+Tapi karena backend belum scope,
+park for now.
+
+Status:
+🟡 known scope gap
+
+Handoff B (P0)
+Payment Gateway
+→ Billing
+
+PG isolated.
+
+This is huge.
+
+Kalau go-live pakai PG,
+blocker.
+
+🔴
+
+Handoff C (P0)
+Bank Recon
+→ General Ledger
+
+reconciliation cosmetic.
+
+Ini serious.
+
+🔴
+
+Handoff D (P0)
+Procurement
+→ Accounting
+
+Entire procure-to-pay off-ledger.
+
+Huge.
+
+🔴
+
+Handoff E
+Consignment accrual
+→ liability recognition
+
+missing.
+
+🟡 bordering red.
+
+III. MISSING LOOPS / yang belum keangkat cukup
+
+Ini tambahan gue:
+
+Missing Loop M1
+
+Gateway fee economics
+Belum kebaca.
+
+gross settle
+fee
+net settle
+
+missing.
+
+Missing Loop M2
+
+Treasury internal transfer
+Kantin kas → pusat.
+
+Belum kebaca.
+
+Missing Loop M3
+
+Trial Balance control loop
+Lo ada closing,
+tapi TB control belum eksplisit.
+
+Missing control loop.
+
+Missing Loop M4
+
+Exception suspense account handling
+Unmatched bank entries harus park di suspense?
+belum kelihatan.
+
+Missing Loop M5
+
+Fund custody visibility layer
+yang tadi kita bahas.
+
+Belum ada implementasi berarti.
+
+IV. PRIORITAS RISK (menurut gue)
+P0 BEFORE GO-LIVE
+
+Fokus ini saja.
+
+P0-1
+
+Payment Gateway isolated
+🔴
+
+P0-2
+
+Bank reconciliation cosmetic only
+🔴
+
+P0-3
+
+Procurement off-ledger
+🔴
+
+P0-4
+
+Manual journal never reaches GL
+🔴
+
+Honestly ini huge.
+
+Maybe biggest issue in whole audit.
+
+P1 Hypercare
+kwitansi persistence
+consignment void reversal
+wallet ledger asymmetry
+refund reversal paths
+
+important but not stop-ship.
+
+P2 Later
+
+Traceability / track-my-money layer.
+
+Strategic differentiator.
+
+Not launch blocker.
+
+V. Strategic read gue
+
+Ini sistem lo bukan “chaotic broken”.
+
+Ini lebih tepat:
+
+operational flows strong
+financial control layer incomplete
+
+Huge distinction.
+
+Actually encouraging.
+
+VI. Yang gue lakukan kalau gue product architect:
+
+Next bukan fix coding.
+
+Next:
+Run C2 prompt.
+
+Karena sekarang biggest risks semuanya config/control-layer risks.
+
+Exactly next logical step.
+
+Jadi Step 2 kita:
+
+Kirim prompt C2 ke Claude sekarang.
+
+Writing
+
+Audit configuration/control layer in codebase:
+
+Check:
+
+payment gateway configuration
+bank/settlement configuration
+chart of accounts mappings
+business rules affecting fund movement
+approval/authorization controls
+
+Return:
+
+What configuration exists
+Missing control configuration
+Risks caused by config gaps
+Which money loops depend on these configs
+
+Do not redesign or fix.
+Audit only.
+
+Setelah Claude jawab,
+
+balik ke gue.
+
+Lalu gue bantu Gap Analysis V2.
+
+TL;DR gue:
+
+Biggest discoveries:
+
+Not "many bugs"
+
+But:
+- broken handoffs
+- incomplete ledger integration
+- control layer gaps
+
+Itu beda.
+
+And much more solvable.
+
+Jadi next move:
+
+👉 Run C2 ke Claude sekarang.
+
+Itu Step 2.
+
+
+
+ini hasil step 2: 
+
+oke lanjutkan audit configuration/control layer in codebase
+I'll read the key configuration files systematically before writing the audit.
+
+Bash List all shared package files
+IN
+find "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src" -type f | sort
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/.DS_Store
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/index.ts
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/lib/utils.ts
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts
+Bash List payment gateway page files
+IN
+find "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/payment-gateway" -type f | sort
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/payment-gateway/LaporanPGPage.tsx
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/payment-gateway/MetodePGPage.tsx
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/payment-gateway/PGDashboardPage.tsx
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/payment-gateway/ReconciliationPage.tsx
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/payment-gateway/TransaksiPGPage.tsx
+Bash Search PG and bank config types
+IN
+grep -n "MetodePembayaranPG\|MetodePG\|provider\|apiKey\|merchantId\|settlementAccount\|bankAccount\|namaBank\|noRekening" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -60
+
+OUT
+1261:  npwp?: string; kontakPerson: string; noRekening?: string; namaBank?: string
+1462:export type MetodePembayaranPG =
+1467:export interface MetodePembayaranPGConfig {
+1470:  kode: MetodePembayaranPG
+1495:  kode: MetodePembayaranPG
+2858:  noRekening: string
+Bash Search PG config seed data
+IN
+grep -n "MetodePembayaranPG\|transaksiPG\|reconciliation\|metodePG\|settl" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts" | head -40
+
+OUT
+38:  MetodePembayaranPGConfig, TransaksiPG, ReconciliationLog,
+3244:export const metodePembayaranPG: MetodePembayaranPGConfig[] = [
+3254:export const transaksiPG: TransaksiPG[] = [
+3260:export const reconciliationLog: ReconciliationLog[] = [
+5116:  transaksiPG,
+5117:  reconciliationLog,
+Read index.ts (lines 1461-1540)
+Bash Read PG seed config data
+IN
+sed -n '3244,3290p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts"
+
+OUT
+export const metodePembayaranPG: MetodePembayaranPGConfig[] = [
+  { id: 'pg-met-001', nama: 'Virtual Account BCA', kode: 'VA_BCA', tipe: 'VA', isAktif: true, sortOrder: 1, simulasiParams: { durasiMenit: 1440, prefixNomor: '88808', instruksi: 'Transfer ke nomor VA BCA di atas' }, createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
+  { id: 'pg-met-002', nama: 'Virtual Account Mandiri', kode: 'VA_MANDIRI', tipe: 'VA', isAktif: true, sortOrder: 2, simulasiParams: { durasiMenit: 1440, prefixNomor: '70012', instruksi: 'Transfer ke nomor VA Mandiri di atas' }, createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
+  { id: 'pg-met-003', nama: 'Virtual Account BRI', kode: 'VA_BRI', tipe: 'VA', isAktif: true, sortOrder: 3, simulasiParams: { durasiMenit: 1440, prefixNomor: '88888', instruksi: 'Transfer ke nomor VA BRI di atas' }, createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
+  { id: 'pg-met-004', nama: 'QRIS', kode: 'QRIS', tipe: 'QRIS', isAktif: true, sortOrder: 4, simulasiParams: { durasiMenit: 30, instruksi: 'Scan QR code menggunakan aplikasi e-wallet' }, createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
+  { id: 'pg-met-005', nama: 'GoPay', kode: 'GOPAY', tipe: 'EWALLET', isAktif: true, sortOrder: 5, simulasiParams: { durasiMenit: 60, instruksi: 'Bayar melalui aplikasi GoPay' }, createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
+  { id: 'pg-met-006', nama: 'OVO', kode: 'OVO', tipe: 'EWALLET', isAktif: false, sortOrder: 6, simulasiParams: { durasiMenit: 60, instruksi: 'Bayar melalui aplikasi OVO' }, createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
+  { id: 'pg-met-007', nama: 'DANA', kode: 'DANA', tipe: 'EWALLET', isAktif: true, sortOrder: 7, simulasiParams: { durasiMenit: 60, instruksi: 'Bayar melalui aplikasi DANA' }, createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
+]
+
+export const transaksiPG: TransaksiPG[] = [
+  { id: 'pg-trx-001', noTransaksi: 'PGT/2026/03/001', tagihanId: 'tag-001', metodeId: 'pg-met-001', kode: 'VA_BCA', nominal: 500000, nomorVA: '88808123456789', batasWaktu: '2026-03-18T10:00:00Z', status: 'MENUNGGU', createdAt: '2026-03-17T10:00:00Z' },
+  { id: 'pg-trx-002', noTransaksi: 'PGT/2026/03/002', tagihanId: 'tag-002', metodeId: 'pg-met-004', kode: 'QRIS', nominal: 750000, batasWaktu: '2026-03-17T11:30:00Z', status: 'DIBAYAR', catatanKonfirmasi: 'Pembayaran via QRIS dikonfirmasi', dikonfirmasiOleh: 'Staf Keuangan', dikonfirmasiAt: '2026-03-17T11:00:00Z', createdAt: '2026-03-17T11:00:00Z' },
+  { id: 'pg-trx-003', noTransaksi: 'PGT/2026/03/003', tagihanId: 'tag-003', metodeId: 'pg-met-005', kode: 'GOPAY', nominal: 350000, batasWaktu: '2026-03-16T15:00:00Z', status: 'KADALUARSA', createdAt: '2026-03-16T14:00:00Z' },
+]
+
+export const reconciliationLog: ReconciliationLog[] = [
+  { id: 'rec-001', transaksiId: 'pg-trx-002', tagihanId: 'tag-002', status: 'SUKSES', retryCount: 0, createdAt: '2026-03-17T11:00:05Z', updatedAt: '2026-03-17T11:00:05Z' },
+  { id: 'rec-002', transaksiId: 'pg-trx-003', tagihanId: 'tag-003', status: 'GAGAL', pesanError: 'Transaksi kadaluarsa sebelum dikonfirmasi', retryCount: 0, createdAt: '2026-03-16T15:00:01Z', updatedAt: '2026-03-16T15:00:01Z' },
+]
+
+// ─── D2 PPSB BACKLOG ─────────────────────────────────────────────────────────
+
+export const waitingList: WaitingList[] = [
+  { id: 'wl-001', calonSantriId: 'calon-wl-001', namaCalonSantri: 'Ahmad Fauzi', lembaga: 'MTs', gelombang: 'Gelombang 1', tanggalDaftar: '2026-02-10', prioritas: 'REGULAR', status: 'MENUNGGU', nomorAntrian: 1, createdAt: '2026-02-10T09:00:00Z' },
+  { id: 'wl-002', calonSantriId: 'calon-wl-002', namaCalonSantri: 'Siti Rahmah', lembaga: 'MTs', gelombang: 'Gelombang 1', tanggalDaftar: '2026-02-12', prioritas: 'PRESTASI', status: 'MENUNGGU', nomorAntrian: 2, createdAt: '2026-02-12T10:00:00Z' },
+  { id: 'wl-003', calonSantriId: 'calon-wl-003', namaCalonSantri: 'Budi Hartono', lembaga: 'MA', gelombang: 'Gelombang 1', tanggalDaftar: '2026-02-15', prioritas: 'REGULAR', status: 'DIPROMOSIKAN', nomorAntrian: 1, promosiAt: '2026-03-01T08:00:00Z', promosiOleh: 'SISTEM', createdAt: '2026-02-15T11:00:00Z' },
+  { id: 'wl-004', calonSantriId: 'calon-wl-004', namaCalonSantri: 'Dewi Lestari', lembaga: 'MTs', gelombang: 'Gelombang 1', tanggalDaftar: '2026-02-20', prioritas: 'BEASISWA', status: 'DIBATALKAN', nomorAntrian: 3, keterangan: 'Dibatalkan oleh calon', createdAt: '2026-02-20T14:00:00Z' },
+]
+
+export const ppsbAuditLog: PPSBAuditLog[] = [
+  { id: 'pal-001', userId: 'panitia-001', namaUser: 'Ahmad Panitia', timestamp: '2026-03-10T09:15:00Z', aksi: 'APPROVE_DOKUMEN', targetType: 'DOKUMEN', targetId: 'dok-001', namaCalonSantri: 'Muhamad Ali Akbar', detail: 'Dokumen KK disetujui', dataLama: '{"status":"MENUNGGU"}', dataBaru: '{"status":"TERVALIDASI"}', isMassal: false },
+  { id: 'pal-002', userId: 'panitia-001', namaUser: 'Ahmad Panitia', timestamp: '2026-03-10T10:30:00Z', aksi: 'REJECT_DOKUMEN', targetType: 'DOKUMEN', targetId: 'dok-002', namaCalonSantri: 'Siti Aisyah', detail: 'Dokumen ijazah ditolak: foto buram', dataLama: '{"status":"MENUNGGU"}', dataBaru: '{"status":"DITOLAK","alasan":"foto buram"}', isMassal: false },
+  { id: 'pal-003', userId: 'panitia-002', namaUser: 'Budi Koordinator', timestamp: '2026-03-11T14:00:00Z', aksi: 'INPUT_NILAI', targetType: 'PENDAFTARAN', targetId: 'pend-001', namaCalonSantri: 'Muhamad Ali Akbar', detail: 'Input nilai ujian: tulis=85, wawancara=90', dataBaru: '{"nilaiTulis":85,"nilaiWawancara":90}', isMassal: false },
+  { id: 'pal-004', userId: 'panitia-002', namaUser: 'Budi Koordinator', timestamp: '2026-03-12T08:00:00Z', aksi: 'UBAH_STATUS', targetType: 'PENDAFTARAN', targetId: 'pend-001', namaCalonSantri: 'Muhamad Ali Akbar', detail: 'Status diubah: Seleksi → Lulus', dataLama: '{"status":"SELEKSI"}', dataBaru: '{"status":"LULUS"}', isMassal: false },
+  { id: 'pal-005', userId: 'panitia-001', namaUser: 'Ahmad Panitia', timestamp: '2026-03-13T11:00:00Z', aksi: 'APPROVE_DOKUMEN', targetType: 'DOKUMEN', targetId: 'massal', namaCalonSantri: '(10 calon)', detail: 'Approve massal 10 dokumen KK', dataBaru: '{"status":"TERVALIDASI"}', isMassal: true, jumlahMassal: 10 },
+]
+
+export const supportTicket: SupportTicket[] = [
+  { id: 'tkt-001', noTiket: 'TKT/2026/03/001', calonSantriId: 'calon-001', namaPengaju: 'Orang Tua Ali Akbar', kategori: 'PEMBAYARAN', subjek: 'Gagal bayar formulir via transfer', status: 'DIPROSES', ditugaskanKe: 'Ahmad Panitia', createdAt: '2026-03-10T08:00:00Z', updatedAt: '2026-03-10T10:00:00Z' },
+  { id: 'tkt-002', noTiket: 'TKT/2026/03/002', calonSantriId: 'calon-002', namaPengaju: 'Ibu Siti Rahmah', kategori: 'DOKUMEN', subjek: 'Dokumen KK tidak bisa diupload', status: 'BARU', createdAt: '2026-03-15T14:00:00Z', updatedAt: '2026-03-15T14:00:00Z' },
+  { id: 'tkt-003', noTiket: 'TKT/2026/03/003', calonSantriId: 'calon-003', namaPengaju: 'Ayah Budi Hartono', kategori: 'TEKNIS_PENDAFTARAN', subjek: 'Tidak bisa login ke portal', status: 'SELESAI', ditugaskanKe: 'Budi Koordinator', createdAt: '2026-03-08T09:00:00Z', updatedAt: '2026-03-09T11:00:00Z', closedAt: '2026-03-09T11:00:00Z' },
+  { id: 'tkt-004', noTiket: 'TKT/2026/03/004', calonSantriId: 'calon-004', namaPengaju: 'Wali Dewi Lestari', kategori: 'LAINNYA', subjek: 'Kapan pengumuman hasil seleksi?', status: 'MENUNGGU_KONFIRMASI', ditugaskanKe: 'Ahmad Panitia', createdAt: '2026-03-14T16:00:00Z', updatedAt: '2026-03-15T09:00:00Z' },
+]
+
+export const ticketPercakapan: TicketPercakapan[] = [
+  { id: 'tcp-001', tiketId: 'tkt-001', pengirimType: 'CALON', pengirimNama: 'Orang Tua Ali', pesan: 'Saya sudah transfer tapi status masih pending', createdAt: '2026-03-10T08:00:00Z' },
+Read MetodePGPage.tsx
+Bash Search COA type definitions
+IN
+grep -n "chartOfAccounts\|kodeAkun\|namaAkun\|tipeAkun\|normalBalance\|kategori" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -30
+
+OUT
+383:  kategori: string
+472:  kategoriId: string
+514:  kategoriId: string
+579:  kodeAkun: string
+580:  namaAkun: string
+619:  kategoriId: string
+1112:  kategori: 'POSITIF' | 'NEGATIF' | 'NETRAL'
+1568:  kategori: KategoriTiket
+1946:  kategori: KategoriKasKecil
+2066:  kategori: KategoriPelanggaran
+2075:  kategoriId: string
+2136:  kategori: KategoriSakit
+2507:  kategoriId: string
+2781:  kategori_id: string
+Read index.ts (lines 571-630)
+Bash Look up COA type structure
+IN
+grep -n "chartOfAccounts\|ChartOfAccount\|tipeAkun\|normalBalance\|saldoNormal\|isHeader\|posisiLaporan" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -30
+
+OUT
+543:export interface ChartOfAccount {
+549:  saldoNormal: 'Debit' | 'Kredit'
+Read index.ts (lines 544-573)
+Bash Find COA seed data location
+IN
+grep -n "chartOfAccounts" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts" | head -5
+
+OUT
+1373:export const chartOfAccounts: ChartOfAccount[] = [
+5056:  chartOfAccounts,
+Bash Read full COA seed data
+IN
+sed -n '1373,1450p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts"
+
+OUT
+export const chartOfAccounts: ChartOfAccount[] = [
+  // ASET (1xxx)
+  { id: 'coa-1001', kode: '1001', nama: 'Kas Tunai',                  tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1002', kode: '1002', nama: 'Kas Bank BCA',               tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1003', kode: '1003', nama: 'Kas Bank BSI',               tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1101', kode: '1101', nama: 'Piutang SPP',                tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1102', kode: '1102', nama: 'Piutang Uang Pangkal',       tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1201', kode: '1201', nama: 'Persediaan ATK',             tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1202', kode: '1202', nama: 'Persediaan Konsumsi',        tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1501', kode: '1501', nama: 'Tanah',                      tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1502', kode: '1502', nama: 'Bangunan',                   tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1503', kode: '1503', nama: 'Peralatan',                  tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-1504', kode: '1504', nama: 'Akumulasi Penyusutan',       tipe: 'Aset',       level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  // KEWAJIBAN (2xxx)
+  { id: 'coa-2001', kode: '2001', nama: 'Hutang Usaha',               tipe: 'Kewajiban',  level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-2002', kode: '2002', nama: 'Hutang Gaji',                tipe: 'Kewajiban',  level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-2101', kode: '2101', nama: 'Dana Titipan Orang Tua',     tipe: 'Kewajiban',  level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-2102', kode: '2102', nama: 'Hutang Komisi Konsinyasi',   tipe: 'Kewajiban',  level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  // EKUITAS (3xxx)
+  { id: 'coa-3001', kode: '3001', nama: 'Modal Yayasan',              tipe: 'Ekuitas',    level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-3002', kode: '3002', nama: 'Surplus/Defisit Tahun Lalu', tipe: 'Ekuitas',    level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-3003', kode: '3003', nama: 'Surplus/Defisit Berjalan',   tipe: 'Ekuitas',    level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  // PENDAPATAN (4xxx)
+  { id: 'coa-4001', kode: '4001', nama: 'Pendapatan SPP',             tipe: 'Pendapatan', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-4002', kode: '4002', nama: 'Pendapatan Uang Pangkal',    tipe: 'Pendapatan', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-4003', kode: '4003', nama: 'Pendapatan Asrama',          tipe: 'Pendapatan', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-4004', kode: '4004', nama: 'Pendapatan Kegiatan',        tipe: 'Pendapatan', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-4005', kode: '4005', nama: 'Pendapatan Donasi',          tipe: 'Pendapatan', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-4006', kode: '4006', nama: 'Pendapatan Wakaf',           tipe: 'Pendapatan', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-4007', kode: '4007', nama: 'Pendapatan Lain-lain',       tipe: 'Pendapatan', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-4008', kode: '4008', nama: 'Pendapatan Unit Usaha',      tipe: 'Pendapatan', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  // BEBAN (5xxx)
+  { id: 'coa-5001', kode: '5001', nama: 'Beban Gaji & Tunjangan',     tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5002', kode: '5002', nama: 'Beban Listrik & Air',        tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5003', kode: '5003', nama: 'Beban Konsumsi',             tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5004', kode: '5004', nama: 'Beban ATK & Perlengkapan',   tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5005', kode: '5005', nama: 'Beban Pemeliharaan',         tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5006', kode: '5006', nama: 'Beban Logistik',             tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5007', kode: '5007', nama: 'Beban Pengadaan Aset',       tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5008', kode: '5008', nama: 'Beban Kegiatan',             tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5009', kode: '5009', nama: 'Beban Lain-lain',            tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5010', kode: '5010', nama: 'HPP Produksi',               tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5011', kode: '5011', nama: 'Kerugian Waste Produksi',    tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  { id: 'coa-5012', kode: '5012', nama: 'Beban Komisi Konsinyasi',    tipe: 'Beban',      level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+  // DANA KHUSUS (6xxx)
+  { id: 'coa-6001', kode: '6001', nama: 'Dana Wakaf Masjid',          tipe: 'Dana Khusus', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-6002', kode: '6002', nama: 'Dana Wakaf Beasiswa',        tipe: 'Dana Khusus', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+  { id: 'coa-6003', kode: '6003', nama: 'Dana Wakaf Perpustakaan',    tipe: 'Dana Khusus', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+]
+
+export const periodeAkuntansi: PeriodeAkuntansi[] = [
+  { id: 'pa-001', nama: 'Juli 2025',      tanggalMulai: '2025-07-01', tanggalSelesai: '2025-07-31', status: 'Tutup', closedAt: '2025-08-05T08:00:00Z', closedBy: 'staf-001' },
+  { id: 'pa-002', nama: 'Agustus 2025',   tanggalMulai: '2025-08-01', tanggalSelesai: '2025-08-31', status: 'Tutup', closedAt: '2025-09-03T08:00:00Z', closedBy: 'staf-001' },
+  { id: 'pa-003', nama: 'September 2025', tanggalMulai: '2025-09-01', tanggalSelesai: '2025-09-30', status: 'Tutup', closedAt: '2025-10-02T08:00:00Z', closedBy: 'staf-001' },
+  { id: 'pa-004', nama: 'Oktober 2025',   tanggalMulai: '2025-10-01', tanggalSelesai: '2025-10-31', status: 'Tutup', closedAt: '2025-11-04T08:00:00Z', closedBy: 'staf-001' },
+  { id: 'pa-005', nama: 'November 2025',  tanggalMulai: '2025-11-01', tanggalSelesai: '2025-11-30', status: 'Tutup', closedAt: '2025-12-03T08:00:00Z', closedBy: 'staf-001' },
+  { id: 'pa-006', nama: 'Desember 2025',  tanggalMulai: '2025-12-01', tanggalSelesai: '2025-12-31', status: 'Tutup', closedAt: '2026-01-04T08:00:00Z', closedBy: 'staf-001' },
+  { id: 'pa-007', nama: 'Januari 2026',   tanggalMulai: '2026-01-01', tanggalSelesai: '2026-01-31', status: 'Tutup', closedAt: '2026-02-03T08:00:00Z', closedBy: 'staf-001' },
+  { id: 'pa-008', nama: 'Februari 2026',  tanggalMulai: '2026-02-01', tanggalSelesai: '2026-02-28', status: 'Tutup', closedAt: '2026-03-03T08:00:00Z', closedBy: 'staf-001' },
+  { id: 'pa-009', nama: 'Maret 2026',     tanggalMulai: '2026-03-01', tanggalSelesai: '2026-03-31', status: 'Buka' },
+]
+
+export const beasiswa: Beasiswa[] = [
+  {
+    id: 'bsw-001', santriId: 'santri-fin-005', jenisTagihanId: 'jenis-001',
+    tipe: 'Penuh', nominalPotongan: 750000,
+    alasan: 'Santri berprestasi — juara 1 olimpiade sains tingkat kabupaten',
+    disetujuiOleh: 'staf-006', berlakuMulai: '2026-01', status: 'Aktif',
+    createdAt: '2025-12-20T08:00:00Z',
+  },
+  {
+    id: 'bsw-002', santriId: 'santri-fin-003', jenisTagihanId: 'jenis-001',
+    tipe: 'Sebagian', nominalPotongan: 375000,
+    alasan: 'Yatim piatu — keringanan 50% SPP bulanan',
+    disetujuiOleh: 'staf-006', berlakuMulai: '2025-08', berlakuHingga: '2026-06', status: 'Aktif',
+    createdAt: '2025-07-25T10:00:00Z',
+  },
+  {
+Bash Find jenis tagihan type and COA mapping fields
+IN
+grep -n "jenisTagihan\|JenisTagihan\|tipeTagihan\|kodeAkunTagihan\|akunKredit\|akunDebit" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -20
+
+OUT
+298:  jenisTagihanId?: string // FK ke JenisTagihan
+521:  jenisTagihanId: string // FK ke JenisTagihan
+532:export interface JenisTagihan {
+1796:  jenisTagihan?: string
+Bash Find jenis tagihan seed location
+IN
+grep -n "jenisTagihan" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts" | head -10
+
+OUT
+1365:export const jenisTagihan: JenisTagihan[] = [
+1437:    id: 'bsw-001', santriId: 'santri-fin-005', jenisTagihanId: 'jenis-001',
+1444:    id: 'bsw-002', santriId: 'santri-fin-003', jenisTagihanId: 'jenis-001',
+1451:    id: 'bsw-003', santriId: 'santri-fin-007', jenisTagihanId: 'jenis-001',
+5055:  jenisTagihan,
+Read index.ts (lines 522-546)
+Bash Read jenis tagihan seed data
+IN
+sed -n '1365,1375p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts"
+
+OUT
+export const jenisTagihan: JenisTagihan[] = [
+  { id: 'jt-001', nama: 'SPP Bulanan',          frekuensi: 'Bulanan',    nominalDefault: 750000,  wajibSemua: true,  status: 'Aktif', createdAt: '2025-01-01T00:00:00Z' },
+  { id: 'jt-002', nama: 'Uang Pangkal',          frekuensi: 'Insidental', nominalDefault: 3500000, wajibSemua: false, status: 'Aktif', createdAt: '2025-01-01T00:00:00Z' },
+  { id: 'jt-003', nama: 'Biaya Asrama',          frekuensi: 'Bulanan',    nominalDefault: 500000,  wajibSemua: false, status: 'Aktif', createdAt: '2025-01-01T00:00:00Z' },
+  { id: 'jt-004', nama: 'Biaya Kegiatan',        frekuensi: 'Insidental', nominalDefault: 150000,  wajibSemua: false, status: 'Aktif', createdAt: '2025-01-01T00:00:00Z' },
+  { id: 'jt-005', nama: 'Denda Keterlambatan',   frekuensi: 'Insidental', nominalDefault: 50000,   wajibSemua: false, status: 'Aktif', createdAt: '2025-01-01T00:00:00Z', keterangan: 'Dikenakan jika melewati tanggal 10' },
+]
+
+export const chartOfAccounts: ChartOfAccount[] = [
+  // ASET (1xxx)
+  { id: 'coa-1001', kode: '1001', nama: 'Kas Tunai',                  tipe: 'Aset',       level: 'Detail', saldoNormal: 'Debit',  isDefault: true },
+Bash Check for bank/settlement account config types
+IN
+grep -n "2103\|hutangDagang\|Hutang Dagang\|Hutang Supplier\|akunPembayaran\|akunSettlement\|noRekening\|bankConfig\|bankSett" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -20
+
+OUT
+1261:  npwp?: string; kontakPerson: string; noRekening?: string; namaBank?: string
+2858:  noRekening: string
+Bash Check for bank settlement account config in db
+IN
+grep -n "2103\|Hutang Supplier\|Hutang Dagang\|noRekeningPesantren\|bankPesantren\|akunSettlement" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts" | head -20
+
+OUT
+(Bash completed with no output)
+Bash Search for bank account config in db
+IN
+grep -n "namaBank\|noRekening\|bankAccount\|pesantrenBank\|bankBSI\|rekening" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts" | head -20
+
+OUT
+3111:    kontakPerson: 'Budi Santoso', noRekening: '1234567890', namaBank: 'BCA',
+3115:    noRekening: '0987654321', namaBank: 'Mandiri',
+4973:    rekeningBank: [
+4974:      { bank: 'BSI', noRekening: '7123456789', atasNama: 'Yayasan Madinatunnajah', isUtama: true },
+4975:      { bank: 'BCA', noRekening: '1234567890', atasNama: 'Yayasan Madinatunnajah', isUtama: false },
+Bash Search for bank account references in finance pages
+IN
+grep -rn "1002\|1003\|Bank BSI\|Bank BCA\|noRekening\|namaBank" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | grep -v "node_modules" | grep "namaBank\|noRekening\|Bank BSI\|bankConfig" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/HutangKomisiKonsinyasiPage.tsx:45:  const kreditLabel = metode === 'TUNAI' ? 'Kas Tunai' : 'Bank BSI'
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/laporan/NeracaPage.tsx:10:  '1003': 85_000_000,   // Kas Bank BSI
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/laporan/NeracaPage.tsx:146:          <NRow kode="1003" nama="Kas Bank BSI" indent />
+Read NeracaPage.tsx (lines 2-61)
+Bash Read pesantren config data in db
+IN
+sed -n '4960,5000p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts"
+
+OUT
+export const siteConfig: SiteConfig[] = [
+  {
+    id: 'cfg-001',
+    nama_pesantren: 'Pesantren Madinatunnajah',
+    alamat: 'Jl. Pesantren No. 1, Ciputat, Tangerang Selatan',
+    telp: '021-7401234',
+    email: 'info@madinatunnajah.ac.id',
+    facebook_url: 'https://facebook.com/madinatunnajah',
+    instagram_url: 'https://instagram.com/madinatunnajah',
+    copyright_text: '© 2026 Pesantren Madinatunnajah. All rights reserved.',
+    show_views_counter: true,
+    updated_at: '2026-04-01',
+    rekeningBank: [
+      { bank: 'BSI', noRekening: '7123456789', atasNama: 'Yayasan Madinatunnajah', isUtama: true },
+      { bank: 'BCA', noRekening: '1234567890', atasNama: 'Yayasan Madinatunnajah', isUtama: false },
+    ],
+  },
+]
+
+// ─── CMS BATCH 2 ─────────────────────────────────────────────────────────────
+
+export const albumGaleri: Album[] = [
+  { id: 'alb-001', nama: 'Kegiatan Pondok Ramadhan 2026', deskripsi: 'Dokumentasi kegiatan selama bulan Ramadhan 1447H', cover_photo_id: 'foto-001', status: 'aktif', created_by: 'staf-001', created_at: '2026-04-05', updated_at: '2026-04-10' },
+  { id: 'alb-002', nama: 'Wisuda Akbar 2026', deskripsi: 'Prosesi wisuda santri angkatan 2026', cover_photo_id: 'foto-004', status: 'aktif', created_by: 'staf-001', created_at: '2026-04-12', updated_at: '2026-04-12' },
+  { id: 'alb-003', nama: 'Olimpiade Sains 2025', deskripsi: 'Dokumentasi olimpiade tahun 2025', cover_photo_id: undefined, status: 'nonaktif', created_by: 'staf-001', created_at: '2026-01-15', updated_at: '2026-01-15' },
+]
+
+export const fotoGaleri: FotoGaleri[] = [
+  { id: 'foto-001', album_id: 'alb-001', url: 'https://placehold.co/800x600/E8F4FD/333?text=Ramadhan+1', nama_file: 'ramadhan-01.jpg', urutan: 1, uploaded_at: '2026-04-05' },
+  { id: 'foto-002', album_id: 'alb-001', url: 'https://placehold.co/800x600/E8F4FD/333?text=Ramadhan+2', nama_file: 'ramadhan-02.jpg', urutan: 2, uploaded_at: '2026-04-05' },
+  { id: 'foto-003', album_id: 'alb-001', url: 'https://placehold.co/800x600/E8F4FD/333?text=Ramadhan+3', nama_file: 'ramadhan-03.jpg', urutan: 3, uploaded_at: '2026-04-06' },
+  { id: 'foto-004', album_id: 'alb-002', url: 'https://placehold.co/800x600/FFF3E0/333?text=Wisuda+1', nama_file: 'wisuda-01.jpg', urutan: 1, uploaded_at: '2026-04-12' },
+  { id: 'foto-005', album_id: 'alb-002', url: 'https://placehold.co/800x600/FFF3E0/333?text=Wisuda+2', nama_file: 'wisuda-02.jpg', urutan: 2, uploaded_at: '2026-04-12' },
+  { id: 'foto-006', album_id: 'alb-002', url: 'https://placehold.co/800x600/FFF3E0/333?text=Wisuda+3', nama_file: 'wisuda-03.jpg', urutan: 3, uploaded_at: '2026-04-12' },
+]
+
+export const bannerCMS: Banner[] = [
+  { id: 'banner-001', judul: 'Penerimaan Santri Baru 2026/2027', gambar_url: 'https://placehold.co/1920x600/1E3A5F/FFF?text=PPDB+2026', teks: 'Daftarkan putra-putri Anda sekarang', label_tombol: 'Daftar Sekarang', link_tujuan: '/masuk', tipe: 'pendaftaran', tanggal_mulai: '2026-04-01', tanggal_selesai: '2026-06-30', status: 'active', created_by: 'staf-001', created_at: '2026-03-28', updated_at: '2026-04-01' },
+  { id: 'banner-002', judul: 'Wisuda Akbar 2026', gambar_url: 'https://placehold.co/1920x600/4A1942/FFF?text=Wisuda+Akbar', teks: 'Selamat kepada wisudawan angkatan 2026', label_tombol: 'Lihat Galeri', link_tujuan: '/galeri', tipe: 'event', tanggal_mulai: '2026-04-10', tanggal_selesai: '2026-04-30', status: 'active', created_by: 'staf-001', created_at: '2026-04-08', updated_at: '2026-04-10' },
+  { id: 'banner-003', judul: 'Selamat Datang', gambar_url: 'https://placehold.co/1920x600/1B4332/FFF?text=Pesantren+OS', teks: 'Sistem Manajemen Terpadu', tipe: 'umum', status: 'draft', created_by: 'staf-002', created_at: '2026-04-18', updated_at: '2026-04-18' },
+Bash Check RBAC enforcement in finance pages
+IN
+grep -rn "hasRole\|hasAnyRole\|RBAC\|role.*BENDAHARA\|role.*KEPALA_KEUANGAN\|role.*TELLER\|role.*SUPER_ADMIN\|role.*KOORDINATOR" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | grep "hasRole\|hasAnyRole\|session\.role\|RBAC" | head -30
+
+OUT
+(Bash completed with no output)
+Bash Check auth usage in finance pages
+IN
+grep -rn "useAuthStore\|session\|hasRole\|BENDAHARA\|TELLER\|KEPALA_KEUANGAN" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | head -30
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/KasKecilPage.tsx:55:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/KasKecilPage.tsx:65:    p.status = 'DISETUJUI'; p.disetujuiOleh = session?.user.nama ?? 'Admin'
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/KasKecilPage.tsx:148:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/KasKecilPage.tsx:164:    p.status = 'TERCATAT'; p.disetujuiOleh = session?.user.nama ?? 'Admin'
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/tabs/PengeluaranTab.tsx:19:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/tabs/PengeluaranTab.tsx:38:      dicatatOleh: session?.user.id ?? 'staf-003',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/tabs/PengeluaranTab.tsx:45:      oleh: session?.user.nama ?? session?.user.id ?? 'Staf',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/akuntansi/ClosingPeriodPage.tsx:14:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/akuntansi/ClosingPeriodPage.tsx:35:    periode.closedBy = session?.user?.id ?? 'staf-001'
+Bash Check hasRole guards in finance
+IN
+grep -rn "hasRole\|hasAnyRole\|role.*guard\|RBAC\|navigate.*login\|SUPER_ADMIN\|BENDAHARA\|TELLER\|KEPALA_KEUANGAN" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | grep "hasRole\|hasAnyRole" | head -20
+
+OUT
+(Bash completed with no output)
+Bash Find all hasRole usage across panel
+IN
+grep -rn "hasRole\|hasAnyRole" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src" --include="*.tsx" | grep -v "ppsb/PpsbPenilaian\|authStore" | head -30
+
+OUT
+(Bash completed with no output)
+Bash Find ALL hasRole usages in panel
+IN
+grep -rn "hasRole\|hasAnyRole" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src" --include="*.tsx" | head -20
+
+OUT
+(Bash completed with no output)
+Bash Find hasRole in ts files
+IN
+grep -rn "hasRole\|hasAnyRole" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src" --include="*.ts" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/authStore.ts:13:  hasRole: (role: RoleStaf) => boolean
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/authStore.ts:14:  hasAnyRole: (roles: RoleStaf[]) => boolean
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/authStore.ts:78:      hasRole: (role) => {
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/authStore.ts:83:      hasAnyRole: (roles) => {
+Read authStore.ts
+Bash Find all RBAC/role checks in panel pages
+IN
+grep -rn "MANAJER_PRODUKSI\|RBAC\|role.*guard\|useAuthPanel\|session\.user\.role" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages" --include="*.tsx" | grep -v "authStore\|LoginPage" | head -30
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/DashboardPage.tsx:6:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/commerce/pos/KasirPage.tsx:33:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/kds/KonfigurasiKDSPage.tsx:115:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/kds/antrian/MonitorKepalaPage.tsx:28:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/kds/antrian/TampilanKokiPage.tsx:56:  const session  = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/admin/config/PenggunaConfigTab.tsx:10:  'KASIR_POS', 'MANAJER_PRODUKSI', 'KEPALA_UNIT_USAHA',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/admin/config/PenggunaConfigTab.tsx:22:  KASIR_POS: 'Operasikan POS', MANAJER_PRODUKSI: 'Kelola produksi unit usaha',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/commerce/pos/RiwayatTransaksiPage.tsx:27:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/cms/artikel/ApprovalArtikelPage.tsx:12:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/cms/artikel/FormArtikelPage.tsx:34:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/cms/ApprovalQueuePage.tsx:11:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/cms/pengumuman/FormPengumumanPage.tsx:13:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriEditModals.tsx:38:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriEditModals.tsx:103:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriEditModals.tsx:250:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriEditModals.tsx:340:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriFormModals.tsx:21:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriFormModals.tsx:122:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/KasKecilPage.tsx:55:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/KasKecilPage.tsx:148:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/tabs/PengeluaranTab.tsx:19:  const session = useAuthPanel(s => s.session)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/akuntansi/ClosingPeriodPage.tsx:14:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/procurement/POPage.tsx:24:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/procurement/POPage.tsx:25:  const canApprovePO = ['MANAJER_PRODUKSI', 'KEPALA_UNIT_USAHA', 'SUPER_ADMIN'].some(r => session?.user.role?.includes(r as never))
+Bash Find role checks inside finance pages
+IN
+grep -rn "canApprove\|isAllowed\|BENDAHARA\|KEPALA_KEUANGAN\|TELLER\|SUPER_ADMIN" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | grep -v "//\|import" | head -30
+
+OUT
+(Bash completed with no output)
+Bash Check if CatatPembayaranModal has role guards
+IN
+grep -rn "role\|BENDAHARA\|TELLER\|KEPALA" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/components/CatatPembayaranModal.tsx" | head -20
+
+OUT
+(Bash completed with no output)
+Bash Check role guards in closing period
+IN
+grep -rn "role\|session\|canApprove" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/akuntansi/ClosingPeriodPage.tsx" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/akuntansi/ClosingPeriodPage.tsx:14:  const { session } = useAuthPanel()
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/akuntansi/ClosingPeriodPage.tsx:35:    periode.closedBy = session?.user?.id ?? 'staf-001'
+Read ClosingPeriodPage.tsx
+Bash Find wallet limit config seed data
+IN
+grep -rn "limitHarian\|limitPerTransaksi\|LimitWallet\|wallet.*limit\|limit.*wallet" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts:21:  LimitWallet, JurnalManual, AuditTrailKeuangan,
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts:1464:export const limitWallet: LimitWallet[] = [
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts:1467:    limitHarian: 100000, limitPerTransaksi: 50000,
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts:1473:    limitHarian: 200000, limitPerTransaksi: undefined,
+Bash Check wallet limit enforcement in commerce store
+IN
+grep -rn "limitHarian\|limitPerTransaksi" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts:90:        if (limit.limitPerTransaksi && total > limit.limitPerTransaksi) return null
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts:91:        if (limit.limitHarian) {
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts:96:          if (totalHariIni + total > limit.limitHarian) return null
+Bash Read wallet limit seed data
+IN
+sed -n '1464,1480p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts"
+
+OUT
+export const limitWallet: LimitWallet[] = [
+  {
+    id: 'lw-001', santriId: 'santri-fin-003',
+    limitHarian: 100000, limitPerTransaksi: 50000,
+    berlakuMulai: '2026-01-01', catatan: 'Permintaan orang tua',
+    createdBy: 'staf-003', createdAt: '2025-12-28T08:00:00Z',
+  },
+  {
+    id: 'lw-002', santriId: 'santri-fin-007',
+    limitHarian: 200000, limitPerTransaksi: undefined,
+    berlakuMulai: '2026-02-01', catatan: 'Santri baru, limit sementara',
+    createdBy: 'staf-003', createdAt: '2026-01-28T09:00:00Z',
+  },
+]
+
+export const jurnalManual: JurnalManual[] = [
+  {
+Bash Read wallet limit check code in commerce store
+IN
+sed -n '82,100p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts"
+
+OUT
+    const baseTotal = items.reduce((s, i) => s + i.harga * i.qty, 0)
+    const total = Math.max(0, baseTotal - diskon)
+
+    if (metodeBayar === 'WALLET' && santriId) {
+      const wallet = db.wallet.find(w => w.santri_id === santriId)
+      if (!wallet || wallet.saldo < total) return null
+      const limit = db.limitWallet.find(l => l.santriId === santriId)
+      if (limit) {
+        if (limit.limitPerTransaksi && total > limit.limitPerTransaksi) return null
+        if (limit.limitHarian) {
+          const today = new Date().toISOString().slice(0, 10)
+          const totalHariIni = (wallet.mutasi ?? [])
+            .filter(m => m.tipe === 'keluar' && m.tanggal.startsWith(today))
+            .reduce((s, m) => s + m.nominal, 0)
+          if (totalHariIni + total > limit.limitHarian) return null
+        }
+      }
+    }
+    const now = new Date().toISOString()
+Bash Find denda business rule type
+IN
+grep -rn "aturanDenda\|AturanDenda\|denda.*aturan\|nominalDenda\|persenDenda\|batasHari\|tanggalJatuhTempo" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts:1791:export type StatusAturanDenda = 'DRAFT' | 'AKTIF' | 'NONAKTIF'
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts:1793:export interface AturanDenda {
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts:1802:  status: StatusAturanDenda
+Bash Find denda rule seed data location
+IN
+grep -n "aturanDenda\|AturanDenda" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts" | head -10
+
+OUT
+43:  PiutangNonSantri, PembayaranPiutang, AturanDenda, DendaTagihan, AturanNotifikasiWallet,
+3392:export const aturanDenda: AturanDenda[] = [
+5134:  aturanDenda,
+Read index.ts (lines 1792-1821)
+Bash Read denda rule seed data
+IN
+sed -n '3392,3420p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts"
+
+OUT
+export const aturanDenda: AturanDenda[] = [
+  { id: 'dnd-001', nama: 'Denda SPP Terlambat', metode: 'NOMINAL_PER_HARI', besaran: 5000, maksimumDenda: 150000, tglMulai: '2026-01-01', status: 'AKTIF', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+  { id: 'dnd-002', nama: 'Denda Asrama Terlambat', metode: 'PERSEN_PER_HARI', besaran: 0.5, maksimumDenda: 50000, tglMulai: '2026-01-01', status: 'NONAKTIF', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+]
+
+export const dendaTagihan: DendaTagihan[] = [
+  { id: 'dnt-001', tagihanId: 'tag-001', santriId: 'santri-001', namaSantri: 'Muhamad Ali Akbar', aturanId: 'dnd-001', jumlahHariTerlambat: 3, jumlahDenda: 15000, tanggalHitung: '2026-03-15', isBatalkan: false, createdAt: '2026-03-15T00:01:00Z' },
+  { id: 'dnt-002', tagihanId: 'tag-fin-001', santriId: 'santri-fin-001', namaSantri: 'Siti Aisyah', aturanId: 'dnd-001', jumlahHariTerlambat: 7, jumlahDenda: 35000, tanggalHitung: '2026-03-15', isBatalkan: false, createdAt: '2026-03-15T00:01:00Z' },
+]
+
+export const aturanNotifikasiWallet: AturanNotifikasiWallet[] = [
+  { id: 'anw-001', nama: 'Notifikasi Saldo Rendah', ambangBatas: 50000, pesanNotifikasi: 'Saldo wallet ananda di bawah Rp 50.000. Segera lakukan top up.', isAktif: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+]
+
+// ─── JADWAL LAPORAN ────────────────────────────────────────────────────────────
+
+export const jadwalLaporan: JadwalLaporan[] = [
+  { id: 'jdl-001', nama: 'Laporan Arus Kas Harian', jenisLaporan: 'Rekap Arus Kas', frekuensi: 'HARIAN', waktuKirim: '07:00', penerima: ['pimpinan@pesantren.id'], format: 'PDF', isAktif: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+  { id: 'jdl-002', nama: 'Laporan Tagihan Bulanan', jenisLaporan: 'Rekap Tagihan', frekuensi: 'BULANAN', waktuKirim: '08:00', tanggalTertentu: 1, penerima: ['admin@pesantren.id', 'keuangan@pesantren.id'], format: 'EXCEL', isAktif: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+  { id: 'jdl-003', nama: 'Laporan Donasi Mingguan', jenisLaporan: 'Rekap Donasi', frekuensi: 'MINGGUAN', waktuKirim: '09:00', penerima: ['donasi@pesantren.id'], format: 'PDF', isAktif: false, createdAt: '2026-02-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
+]
+
+export const logPengirimanLaporan: LogPengirimanLaporan[] = [
+  { id: 'lpl-001', jadwalId: 'jdl-001', namaJadwal: 'Laporan Arus Kas Harian', tglKirim: '2026-03-17T07:00:00Z', status: 'SUKSES', createdAt: '2026-03-17T07:00:05Z' },
+  { id: 'lpl-002', jadwalId: 'jdl-001', namaJadwal: 'Laporan Arus Kas Harian', tglKirim: '2026-03-16T07:00:00Z', status: 'SUKSES', createdAt: '2026-03-16T07:00:05Z' },
+  { id: 'lpl-003', jadwalId: 'jdl-002', namaJadwal: 'Laporan Tagihan Bulanan', tglKirim: '2026-03-01T08:00:00Z', status: 'GAGAL', pesanError: 'Email server tidak merespon', createdAt: '2026-03-01T08:00:10Z' },
+]
+
+// ─── ANGGARAN OPERASIONAL ─────────────────────────────────────────────────────
+Bash Check how denda rules are applied in DendaPage
+IN
+grep -rn "dendaTagihan\|hitungDenda\|applyDenda\|denda.*tagihan\|simulasi.*denda\|batch.*denda" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx" | head -30
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:73:  const [batchPreview, setBatchPreview] = useState<{ tagihanId: string; namaSantri: string; hari: number; denda: number }[]>([])
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:93:  function hitungDenda(aturan: AturanDenda, hari: number, nominal: number): number {
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:108:    const denda = hitungDenda(a, hari, t.nominal)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:121:      const denda = hitungDenda(aturanAktif, hari, t.nominal)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:135:      db.dendaTagihan.push(item)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:147:    showToast(`${batchPreview.length} denda diterapkan`)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:157:    const idx = db.dendaTagihan.findIndex(x => x.id === batalModal.item!.id)
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:158:    if (idx >= 0) { db.dendaTagihan[idx].isBatalkan = true; db.dendaTagihan[idx].alasanBatal = alasanBatal }
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:170:  const logFiltered = db.dendaTagihan.filter(d => !filterLogSearch || d.namaSantri.toLowerCase().includes(filterLogSearch.toLowerCase()))
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:346:            <h3 className="font-bold text-gray-900">{batchPreview.length} tagihan akan dikenakan denda</h3>
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:347:            <p className="text-sm text-gray-500">Total: <strong>{formatRupiah(batchPreview.reduce((s, p) => s + p.denda, 0))}</strong></p>
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:351:                <tbody>{batchPreview.map((p, i) => <tr key={i} className="border-b border-gray-100"><td className="py-1">{p.namaSantri}</td><td className="py-1 text-right">{p.hari}</td><td className="py-1 text-right">{formatRupiah(p.denda)}</td></tr>)}</tbody>
+Bash Find denda calculation logic
+IN
+grep -n "hitungDenda\|simulasi\|batch\|applyDenda\|tagihan.*denda\|DendaPage" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx" | head -20
+
+OUT
+67:export function DendaPage() {
+70:  const [simulasi, setSimulasi] = useState<SimulasiState>({ tagihanId: '', aturanId: '', preview: '' })
+73:  const [batchPreview, setBatchPreview] = useState<{ tagihanId: string; namaSantri: string; hari: number; denda: number }[]>([])
+93:  function hitungDenda(aturan: AturanDenda, hari: number, nominal: number): number {
+103:    const t = db.tagihan.find(x => x.id === simulasi.tagihanId)
+104:    const a = db.aturanDenda.find(x => x.id === simulasi.aturanId)
+108:    const denda = hitungDenda(a, hari, t.nominal)
+112:  function batchHitungDenda() {
+121:      const denda = hitungDenda(aturanAktif, hari, t.nominal)
+122:      return { tagihanId: t.id, namaSantri: santri?.nama_lengkap ?? t.santri_id, hari, denda }
+123:    }).filter(Boolean) as typeof batchPreview
+131:    batchPreview.forEach(p => {
+134:      const item: DendaTagihan = { id: generateId('dnt'), tagihanId: p.tagihanId, santriId: santri?.id ?? '', namaSantri: p.namaSantri, aturanId: aturanAktif.id, jumlahHariTerlambat: p.hari, jumlahDenda: p.denda, tanggalHitung: today, isBatalkan: false, createdAt: new Date().toISOString() }
+147:    showToast(`${batchPreview.length} denda diterapkan`)
+227:            <button onClick={batchHitungDenda} className="flex items-center gap-2 bg-amber-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-amber-700">
+302:              <select className="w-full border rounded-lg px-3 py-2 text-sm mt-1" value={simulasi.tagihanId} onChange={e => setSimulasi(s => ({ ...s, tagihanId: e.target.value, preview: '' }))}>
+311:              <select className="w-full border rounded-lg px-3 py-2 text-sm mt-1" value={simulasi.aturanId} onChange={e => setSimulasi(s => ({ ...s, aturanId: e.target.value, preview: '' }))}>
+316:            {simulasi.preview && <div className="bg-amber-50 text-amber-800 text-sm p-3 rounded-lg font-medium">{simulasi.preview}</div>}
+346:            <h3 className="font-bold text-gray-900">{batchPreview.length} tagihan akan dikenakan denda</h3>
+347:            <p className="text-sm text-gray-500">Total: <strong>{formatRupiah(batchPreview.reduce((s, p) => s + p.denda, 0))}</strong></p>
+Bash Read denda calculation and apply logic
+IN
+sed -n '93,150p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx"
+
+OUT
+  function hitungDenda(aturan: AturanDenda, hari: number, nominal: number): number {
+    let denda = 0
+    if (aturan.metode === 'NOMINAL_PER_HARI') denda = aturan.besaran * hari
+    else if (aturan.metode === 'PERSEN_PER_HARI') denda = (aturan.besaran / 100) * nominal * hari
+    else denda = aturan.besaran
+    if (aturan.maksimumDenda) denda = Math.min(denda, aturan.maksimumDenda)
+    return Math.round(denda)
+  }
+
+  function hitungSimulasi() {
+    const t = db.tagihan.find(x => x.id === simulasi.tagihanId)
+    const a = db.aturanDenda.find(x => x.id === simulasi.aturanId)
+    if (!t || !a) { setSimulasi(s => ({ ...s, preview: 'Pilih tagihan dan aturan' })); return }
+    const jt = new Date(t.jatuh_tempo)
+    const hari = Math.max(0, Math.floor((TODAY.getTime() - jt.getTime()) / 86400000))
+    const denda = hitungDenda(a, hari, t.nominal)
+    setSimulasi(s => ({ ...s, preview: `${hari} hari × ${formatBesaran(a)} = ${formatRupiah(denda)}` }))
+  }
+
+  function batchHitungDenda() {
+    const aturanAktif = db.aturanDenda.find(a => a.status === 'AKTIF')
+    if (!aturanAktif) { showToast('Tidak ada aturan denda aktif'); return }
+    const overdue = db.tagihan.filter(t => t.status === 'UNPAID' || t.status === 'OVERDUE')
+    const preview = overdue.map(t => {
+      const jt = new Date(t.jatuh_tempo)
+      const hari = Math.max(0, Math.floor((TODAY.getTime() - jt.getTime()) / 86400000))
+      if (hari <= 0) return null
+      const santri = db.masterSantri.find(s => s.id === t.santri_id)
+      const denda = hitungDenda(aturanAktif, hari, t.nominal)
+      return { tagihanId: t.id, namaSantri: santri?.nama_lengkap ?? t.santri_id, hari, denda }
+    }).filter(Boolean) as typeof batchPreview
+    setBatchPreview(preview); setShowBatchPreview(true)
+  }
+
+  function terapkanDenda() {
+    const aturanAktif = db.aturanDenda.find(a => a.status === 'AKTIF')
+    if (!aturanAktif) return
+    const today = new Date().toISOString().slice(0, 10)
+    batchPreview.forEach(p => {
+      const tagihan = db.tagihan.find(x => x.id === p.tagihanId)
+      const santri = db.masterSantri.find(s => s.id === tagihan?.santri_id)
+      const item: DendaTagihan = { id: generateId('dnt'), tagihanId: p.tagihanId, santriId: santri?.id ?? '', namaSantri: p.namaSantri, aturanId: aturanAktif.id, jumlahHariTerlambat: p.hari, jumlahDenda: p.denda, tanggalHitung: today, isBatalkan: false, createdAt: new Date().toISOString() }
+      db.dendaTagihan.push(item)
+      // F2 — jurnal denda: debit Piutang (1101/1102), kredit Pendapatan Denda (4009 atau 4004 as fallback)
+      db.jurnalAkuntansi.push({
+        id: generateId('jrn'), tanggal: today,
+        keterangan: `Denda keterlambatan ${p.hari} hari — ${p.namaSantri}`,
+        debit: tagihan?.tipe === 'UANG_PANGKAL' ? '1102' : '1101',
+        kredit: '4004',
+        nominal: p.denda,
+        refId: item.id, refType: 'pembayaran_tagihan',
+      })
+    })
+    persistDb(); setShowBatchPreview(false); forceUpdate(n => n + 1)
+    showToast(`${batchPreview.length} denda diterapkan`)
+  }
+
+  function batalkanDenda(d: DendaTagihan) {
+Bash Find pro-rata SPP business rule enforcement
+IN
+grep -rn "proRata\|pro_rata\|tanggalMasuk\|tglMasuk\|SPP.*persentase\|persentase.*SPP\|11-20\|21-31\|1-10" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/tabs/TagihanTab.tsx:21:// Pro-rata SPP: tgl 1-10=100%, tgl 11-20=66%, tgl 21-31=33%
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/tabs/TagihanTab.tsx:71:          proRataPersentase: pct, created_at: new Date().toISOString(), created_by: 'SYSTEM',
+Bash Find SPP generation logic
+IN
+grep -rn "proRata\|pro.*rata\|persentase.*spp\|generate.*tagihan\|generateSPP\|bulk.*tagihan" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/tabs/TagihanTab.tsx:71:          proRataPersentase: pct, created_at: new Date().toISOString(), created_by: 'SYSTEM',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/tabs/TagihanTab.tsx:125:            <span className="text-sm text-gray-700">Gunakan pro-rata (tgl hari ini: {todayTgl} → {pct}%)</span>
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/DendaPage.tsx:134:      const item: DendaTagihan = { id: generateId('dnt'), tagihanId: p.tagihanId, santriId: santri?.id ?? '', namaSantri: p.namaSantri, aturanId: aturanAktif.id, jumlahHariTerlambat: p.hari, jumlahDenda: p.denda, tanggalHitung: today, isBatalkan: false, createdAt: new Date().toISOString() }
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/laporan/CashFlowForecastPage.tsx:61:          <Info className="w-3 h-3" /> Demo — proyeksi rata-rata 3 bulan terakhir
+Read TagihanTab.tsx (lines 2-101)
+Bash Find wallet block business rule enforcement
+IN
+grep -rn "blokirWallet\|blokir.*wallet\|wallet.*blokir\|isBlokir\|isAktif.*wallet\|pelanggaran.*wallet" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src" --include="*.tsx" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriEditModals.tsx:281:        wallet.alasan_blokir = target === 'DISKORSING' ? 'PELANGGARAN' : 'CUTI'
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriEditModals.tsx:283:        if (wallet.alasan_blokir === 'TUNGGAKAN') {
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/master/MasterSantriEditModals.tsx:287:          wallet.alasan_blokir = undefined
+Bash Check wallet block status in types
+IN
+grep -rn "blokir\|isBlokir\|status.*wallet\|wallet.*status" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts:338:  alasan_blokir?: 'CUTI' | 'TUNGGAKAN' | 'PELANGGARAN'
+Bash Check if wallet block is enforced in POS transaction
+IN
+grep -rn "is_blokir\|alasan_blokir\|wallet.*blokir\|blokir.*check\|isBlocked" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts" | head -10
+
+OUT
+(Bash completed with no output)
+Bash Find wallet block fields in types
+IN
+grep -rn "is_blokir\|alasan_blokir\|blokir" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -10
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts:338:  alasan_blokir?: 'CUTI' | 'TUNGGAKAN' | 'PELANGGARAN'
+Read index.ts (lines 331-350)
+Bash Check blokir enforcement in commerce store
+IN
+grep -n "is_blokir\|alasan_blokir\|blokir" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts"
+
+OUT
+(Bash completed with no output)
+Bash Check if wallet status is checked before POS transaction
+IN
+grep -n "status\|blokir\|AKTIF\|NONAKTIF" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts" | grep -i "wallet\|blokir" | head -15
+
+OUT
+(Bash completed with no output)
+Bash Read wallet validation in createTransaksi
+IN
+sed -n '80,100p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/store/commerceStore.ts"
+
+OUT
+    }
+
+    const baseTotal = items.reduce((s, i) => s + i.harga * i.qty, 0)
+    const total = Math.max(0, baseTotal - diskon)
+
+    if (metodeBayar === 'WALLET' && santriId) {
+      const wallet = db.wallet.find(w => w.santri_id === santriId)
+      if (!wallet || wallet.saldo < total) return null
+      const limit = db.limitWallet.find(l => l.santriId === santriId)
+      if (limit) {
+        if (limit.limitPerTransaksi && total > limit.limitPerTransaksi) return null
+        if (limit.limitHarian) {
+          const today = new Date().toISOString().slice(0, 10)
+          const totalHariIni = (wallet.mutasi ?? [])
+            .filter(m => m.tipe === 'keluar' && m.tanggal.startsWith(today))
+            .reduce((s, m) => s + m.nominal, 0)
+          if (totalHariIni + total > limit.limitHarian) return null
+        }
+      }
+    }
+    const now = new Date().toISOString()
+Bash Find StatusWallet type definition
+IN
+grep -n "StatusWallet\|status.*wallet\|AKTIF.*wallet\|DIBLOKIR\|StatusWallet" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | head -10
+
+OUT
+24:export type StatusWallet = 'AKTIF' | 'SUSPENDED'
+337:  status: StatusWallet
+1121:export type StatusRaporSantri = 'BELUM_GENERATE' | 'DRAFT' | 'SIAP' | 'DIBLOKIR'
+Bash Find wallet status type
+IN
+grep -n "StatusWallet\|DIBLOKIR\|AKTIF" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/types/index.ts" | grep -i "wallet\|blokir" | head -10
+
+OUT
+24:export type StatusWallet = 'AKTIF' | 'SUSPENDED'
+337:  status: StatusWallet
+1121:export type StatusRaporSantri = 'BELUM_GENERATE' | 'DRAFT' | 'SIAP' | 'DIBLOKIR'
+Bash Find approval flows in finance pages
+IN
+grep -rn "beasiswaApproval\|approve.*beasiswa\|pengeluaran.*approval\|konfirmasi.*pengeluaran\|approve.*pengeluaran\|anggaran.*approval\|wakaf.*approval" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | grep -v "import\|//" | head -20
+
+OUT
+(Bash completed with no output)
+Bash Find scholarship approval controls
+IN
+grep -rn "MENUNGGU_REVIEW\|DISETUJUI\|DITOLAK\|approval" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx" | head -20
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:7:  MENUNGGU_REVIEW:     'bg-amber-100 text-amber-700',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:9:  DISETUJUI:           'bg-emerald-100 text-emerald-700',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:10:  DITOLAK:             'bg-red-100 text-red-700',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:29:    menunggu: list.filter(p => p.status === 'MENUNGGU_REVIEW').length,
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:31:    disetujui: list.filter(p => p.status === 'DISETUJUI').length,
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:32:    ditolak: list.filter(p => p.status === 'DITOLAK').length,
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:55:        status: 'DISETUJUI',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:115:      db.pengajuanBeasiswaFinance[idx] = { ...db.pengajuanBeasiswaFinance[idx], status: 'DITOLAK', alasanTolak, direviewOleh: 'Admin Keuangan', direviewAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:132:      status: 'MENUNGGU_REVIEW',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:178:          <option value="MENUNGGU_REVIEW">Menunggu Review</option>
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:180:          <option value="DISETUJUI">Disetujui</option>
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:181:          <option value="DITOLAK">Ditolak</option>
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:225:                      {(p.status === 'MENUNGGU_REVIEW' || p.status === 'PERLU_REVIEW_ULANG') && (
+Bash Read scholarship approval handler
+IN
+sed -n '45,70p' "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx"
+
+OUT
+    if (!reviewItem) return
+    const prog = db.programBeasiswa.find(p => p.id === reviewItem.programId)
+    if (prog?.kuota) {
+      const penerima = db.penerimaanBeasiswaFinance.filter(p => p.programId === prog.id && p.status === 'AKTIF').length
+      if (penerima >= prog.kuota) showToast('Peringatan: Kuota program sudah penuh, tetapi masih bisa disetujui.')
+    }
+    const idx = db.pengajuanBeasiswaFinance.findIndex(p => p.id === reviewItem.id)
+    if (idx >= 0) {
+      db.pengajuanBeasiswaFinance[idx] = {
+        ...db.pengajuanBeasiswaFinance[idx],
+        status: 'DISETUJUI',
+        direviewOleh: 'Admin Keuangan',
+        direviewAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }
+      // Auto-create penerimaan
+      const pnbId = generateId('pnb')
+      db.penerimaanBeasiswaFinance.push({
+        id: pnbId,
+        santriId: reviewItem.santriId,
+        namaSantri: reviewItem.namaSantri,
+        programId: reviewItem.programId,
+        pengajuanId: reviewItem.id,
+        tglMulai: new Date().toISOString().split('T')[0],
+        status: 'AKTIF',
+        keterangan: 'Disetujui dari pengajuan',
+Bash Check who can approve scholarships
+IN
+grep -rn "direviewOleh\|disetujuiOleh\|session\|role.*KEPALA\|role.*SUPER" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx" | head -10
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:56:        direviewOleh: 'Admin Keuangan',
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance/beasiswa/PengajuanBeasiswaPage.tsx:115:      db.pengajuanBeasiswaFinance[idx] = { ...db.pengajuanBeasiswaFinance[idx], status: 'DITOLAK', alasanTolak, direviewOleh: 'Admin Keuangan', direviewAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+Bash Check anggaran budget limit enforcement
+IN
+grep -rn "jumlahPengeluaran\|batasAnggaran\|anggaran.*batas\|konfirmasi.*anggaran\|approve.*anggaran\|overbudget\|over.*budget" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/apps/panel/src/pages/finance" --include="*.tsx" | head -15
+
+OUT
+(Bash completed with no output)
+Bash Find finance system config in db
+IN
+grep -rn "konfig\|konfigurasi\|KonfigurasiKeuangan\|financeConfig\|systemConfig\|siteConfig\|settingKeuangan" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts" | grep -iv "kds\|cms\|site" | head -15
+
+OUT
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts:3836:export const konfigurasiBoarding: KonfigurasiBoarding[] = [
+/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src/mock/db.ts:5166:  konfigurasiBoarding,
+Bash Check if finance config entity exists
+IN
+grep -rn "KonfigurasiKeuangan\|konfigKeuangan\|financeSettings\|defaultNominal\|tanggalGenerateSPP\|tanggalJatuhTempo\|systemConfig" "/Users/macbookpro/Documents/Pesantren OS/pesantren-os/packages/shared/src" --include="*.ts" | head -15
+
+OUT
+(Bash completed with no output)
+Now I have all data needed. Let me write the audit.
+
+Configuration / Control Layer Audit — Pesantren OS
+1. What Configuration Exists
+1a. Payment Gateway Configuration
+Entity: MetodePembayaranPGConfig in db.metodePembayaranPG[]
+
+Fields that exist:
+
+kode — provider identifier (VA_BCA, VA_MANDIRI, VA_BRI, QRIS, GOPAY, OVO, DANA)
+tipe — category: VA | QRIS | EWALLET
+isAktif — enable/disable toggle (OVO currently false)
+sortOrder — display ordering
+simulasiParams.durasiMenit — expiry window in minutes (30–1440)
+simulasiParams.prefixNomor — VA number prefix (e.g. '88808' for BCA)
+simulasiParams.instruksi — payment instruction text
+What this config controls in code:
+
+MetodePGPage.toggleAktif() checks for pending transactions before deactivating (the only guard that reads this config at runtime)
+simulasiParams.durasiMenit is displayed in the table but is not read by any transaction creation logic — no expiry enforcement uses it
+prefixNomor is displayed in seed data but nomorVA on TransaksiPG is hardcoded ('88808123456789') — the prefix is not concatenated at runtime
+What is NOT in this config:
+
+No apiKey, merchantId, clientSecret, webhookSecret
+No settlementAccountId — no link from a PG method to a bank account (COA code 1002 or 1003)
+No feePercentage, feeFlat, or mdpRate — merchant discount rate not tracked
+No minimumAmount, maximumAmount per method
+No settlementT+n parameter — settlement lag not modeled
+1b. Bank / Settlement Account Configuration
+Exists in db.siteConfig[0].rekeningBank[]:
+
+
+{ bank: 'BSI', noRekening: '7123456789', atasNama: 'Yayasan Madinatunnajah', isUtama: true }
+{ bank: 'BCA', noRekening: '1234567890', atasNama: 'Yayasan Madinatunnajah', isUtama: false }
+This is the only bank account configuration in the system.
+
+What this config controls: Nothing. It is read only by SiteConfig display in the admin panel. No payment or journal creation function reads siteConfig.rekeningBank to determine which COA account to debit.
+
+How bank accounts are actually mapped in journal code: Hardcoded strings at every call site:
+
+Call Site	Transfer → Bank COA	Tunai → Cash COA
+CatatPembayaranModal	'1002'	'1001'
+KonfirmasiTransferModal	'1002'	—
+WalletTab TopUpModal	'1002' or '1001' (per metode select)	'1001'
+BayarKomisiModal	'1002' or '1001'	'1001'
+PembatalanPage refund	—	'1001'
+COA 1002 is named 'Kas Bank BCA' but the pesantren's primary bank is BSI (isUtama: true). COA 1003 is 'Kas Bank BSI'. Every transfer journal entry in the system debits 1002 (BCA) regardless of which actual bank the payment arrived in. COA 1003 (BSI) is never used in any journal write.
+
+1c. Chart of Accounts Mappings
+Entity: ChartOfAccount[] — 36 accounts across 6 tipe groups. Structure is sound.
+
+What exists:
+
+Account definitions: kode, nama, tipe, level, saldoNormal, isDefault
+Editable via CoaPage.tsx (modal allows editing nama only — kode, tipe, saldoNormal are display-only in the modal)
+How COA is actually used at journal write sites:
+The COA array is a display/reporting reference. Journal entries are written with hardcoded string literals — they do not look up db.chartOfAccounts at write time. There is no validation that a journal entry's debit/kredit codes exist in chartOfAccounts.
+
+COA mapping inconsistencies found:
+
+Transaction	Debit Written	Kredit Written	COA Intent	Problem
+SPP Generate	'1101' (Piutang SPP)	'4001' (Pendapatan SPP)	Accrual: recognize revenue on invoice	Correct accrual entry. Revenue booked at invoice time.
+SPP Payment received	'1001'/'1002' (Cash)	'1101' (Piutang SPP)	Clear receivable	Correct. Matches accrual.
+PPSB Formulir	'1001'	'4004' (Pendapatan Kegiatan)	Cash basis revenue	4004 name is "Pendapatan Kegiatan" — formulir revenue misclassified
+Denda applied	'1101' (Piutang SPP)	'4004' (Pendapatan Kegiatan)	Recognize late fee receivable	4004 misclassified. Code comment says "4009 or 4004 as fallback" but 4009 does not exist in COA. Late fee revenue has no dedicated account.
+Wallet top-up (Tunai)	'1001'	'2101' (Dana Titipan)	Receive cash, increase liability	Correct.
+POS sale (WALLET)	'2101' (liability)	'4008' (Unit Usaha revenue)	Consume liability, recognize revenue	Correct.
+POS sale (TUNAI/QRIS)	'1001'	'4008'	Debit cash	QRIS should debit a receivable or aggregator account, not cash. QRIS is not same-day cash.
+Production batch	'5010' (HPP)	'1202' (Persediaan Konsumsi)	COGS recognized	Correct structure but 1202 is named "Persediaan Konsumsi" — it serves as both finished-goods and raw-material store without separation.
+Void POS (WALLET)	'4008'	'2101'	Reverse revenue, restore liability	Correct reversal.
+PPSB Refund	'4004'	'1001'	Reverse revenue, pay cash	Correct direction but uses 4004 (Kegiatan) instead of 4004 (Formulir — same misclassification as PPSB Formulir entry).
+Supplier payment	—	—	Should debit 2103, kredit 1001/1002	No journal exists. 2103 does not exist in COA at all.
+Procurement receiving	—	—	Should debit 1202, kredit 2103	No journal exists.
+Commission accrual	—	—	Should debit 5012 (Beban Komisi), kredit 2102	No journal exists at accrual time. 5012 exists in COA but is never written.
+Neraca balances	Hardcoded SALDO_AKUN dict	—	Should sum from jurnalAkuntansi	Balance sheet is entirely fictional — not derived from ledger.
+Missing COA accounts:
+
+No 2103 (Hutang Dagang / Hutang Supplier) — procurement liability account referenced conceptually but absent from chart
+No 4009 (Pendapatan Denda) — late fee revenue account referenced in code comments but absent
+No 1103 (Piutang Denda) — fine receivable distinct from SPP receivable
+No QRIS receivable / aggregator clearing account
+No accumulated revenue account for PG transactions
+1d. Business Rules Affecting Fund Movement
+Rules that are configured and enforced:
+
+Rule	Config Location	Enforcement Location	Status
+Wallet spending limit per transaction	db.limitWallet[].limitPerTransaksi	commerceStore.createTransaksi() line 90	✅ Enforced — returns null if exceeded
+Wallet daily spending limit	db.limitWallet[].limitHarian	commerceStore.createTransaksi() line 91–96	✅ Enforced — sums day's mutasi keluar
+Late penalty — nominal per day	db.aturanDenda[].besaran + maksimumDenda	DendaPage.hitungDenda()	✅ Calculated with cap — but applied manually, not automatically
+Late penalty — percent per day	db.aturanDenda[].metode = 'PERSEN_PER_HARI'	DendaPage.hitungDenda()	✅ Calculated — but only one AKTIF rule can exist at a time
+Pro-rata SPP	Hardcoded tiers in TagihanTab.hitungProRataSPP(): 1–10=100%, 11–20=66%, 21–31=33%	GenerateSPPModal.generate()	⚠️ Enforced only if user toggles checkbox — opt-in, not mandatory
+SPP jatuh tempo	Hardcoded jatuhTempo = year-month-10 in GenerateSPPModal	Invoice generation	⚠️ Not configurable — hardcoded to 10th of month
+Wallet block on pelanggaran berat	WalletSantri.status = 'SUSPENDED' + alasan_blokir	MasterSantriEditModals sets status	❌ Status set correctly — but commerceStore.createTransaksi() does NOT check wallet.status before allowing spend
+Scholarship quota	db.programBeasiswa[].kuota	PengajuanBeasiswaPage.handleSetujui()	⚠️ Quota checked but only as a warning toast — does not block approval
+Anggaran operational ceiling	db.posAnggaranOps[].anggaran	Nowhere	❌ No enforcement — expenditure is not compared to budget before commit
+Rules that are documented but not enforced:
+
+"Tunggakan > 3 bulan → blokir cetak rapor" — GenerateRaporPage checks db.tagihan directly but the threshold logic is not visible in code
+"Pelanggaran berat → wallet diblokir" — boarding module sets wallet.alasan_blokir but POS does not read it
+1e. Approval / Authorization Controls
+Controls that exist:
+
+Action	Approval Mechanism	Approver Hardcoded?	RBAC Guard?
+PO approval (Procurement)	POPage.canApprovePO: checks MANAJER_PRODUKSI | KEPALA_UNIT_USAHA | SUPER_ADMIN	No — reads session.user.role	✅ Only RBAC check using hasRole equivalent in finance-adjacent code
+Scholarship approval	PengajuanBeasiswaPage.handleSetujui()	Yes — direviewOleh: 'Admin Keuangan' hardcoded string	❌ No role check — any logged-in user can approve
+Transfer confirmation	KonfirmasiTransferModal.handleKonfirmasi()	Yes — verified_by: 'staf-003' hardcoded	❌ No role check
+Kas kecil fill approval	KasKecilPage — reads session?.user.nama	No — dynamic	❌ No role check — any user can approve
+Period closing	ClosingPeriodPage.confirmClose()	No — reads session?.user.id	❌ No role check — any user can close period
+POS void	KasirPage.handleVoid()	No — reads session.user.id	❌ No role check
+Journal manual posting	JurnalManualPage	Uses session for createdBy	❌ No role check — any user can post
+Denda batch apply	DendaPage.terapkanDenda()	No session reference	❌ No role check — no audit of who applied denda
+PPSB refund approve	PembatalanPage.approve()	No session reference in approve path	❌ No role check
+Wallet top-up	WalletTab.TopUpModal.handleSimpan()	No session reference	❌ No role check
+hasRole/hasAnyRole usage across the entire panel:
+
+Defined in authStore.ts (lines 78–87)
+Called in production code: only POPage.tsx (canApprovePO check)
+PpsbPenilaianPage.tsx has its own inline role check using session.user.role.includes()
+All finance pages, wallet pages, journal pages, and closing period: zero role enforcement
+2. Missing Control Configuration
+#	Missing Config	Where It Should Exist	Impact
+C1	PG provider credentials (apiKey, merchantId, webhookSecret)	MetodePembayaranPGConfig	No real payment possible; also means no idempotency key or signature verification
+C2	COA code per payment method	MetodePembayaranPGConfig or a settlement-accounts config table	Journal debit account is hardcoded per call site; changing from BCA to BSI requires touching every component
+C3	Settlement bank account mapping (method → COA)	New config entity	Transfer and QRIS both write '1002' (BCA) but primary bank is BSI (1003)
+C4	SPP due date (jatuh tempo configurable)	JenisTagihan or finance system config	Hardcoded to 10th of month at line jatuhTempo = year-month-10
+C5	Pro-rata SPP toggle as system default	Finance system config	Currently opt-in per session — should be a system default policy
+C6	Late fee auto-trigger rules (grace period, trigger date)	AturanDenda	Denda is applied manually via batch button; no auto-trigger schedule
+C7	Hutang Dagang account (COA 2103)	ChartOfAccount	Procurement liabilities have no account — no procurement-to-ledger path
+C8	Pendapatan Denda account (COA 4009)	ChartOfAccount	Code comments reference 4009 but it does not exist; late fee revenue goes to wrong account (4004)
+C9	QRIS / aggregator clearing account	ChartOfAccount	QRIS revenue debits cash (1001) — incorrect; settlement is T+1 to T+2
+C10	Budget enforcement ceiling per pos anggaran	PosAnggaranOps or finance config	Expenditure posts without checking against budget allocation
+C11	Approval authority matrix	Role config or approval-rules table	No configured rule for which role approves what action — scholarship, transfer confirmation, period close all unguarded
+C12	Wallet block enforcement flag in POS	WalletSantri.status already exists	Status is set but never read by createTransaksi()
+C13	PG expiry enforcement	simulasiParams.durasiMenit already exists	Value stored but not read by any transaction expiry logic
+C14	PG-to-tagihan linkage config	TransaksiPG.tagihanId exists but no write path	PG confirmation never updates db.tagihan — the FK is orphaned
+C15	Receipt counter persistence config	kwitansiCounter in db.ts	Counter resets on refresh; no persistence config
+3. Risks Caused by Config Gaps
+Risk	Severity	Root Cause Config Gap
+Any user can close an accounting period. No role guard on ClosingPeriodPage. A KASIR_POS could close the period mid-month, preventing all further journal entries for that period.	🔴 Critical	C11
+Any user can confirm manual transfers, writing a journal entry that marks tagihan PAID and debits bank account.	🔴 Critical	C11
+Wallet-blocked santri (SUSPENDED) can still spend at POS. createTransaksi() checks saldo and limits but not wallet.status. A student disciplined with a wallet suspension continues to spend freely.	🔴 Critical	C12
+All procurement liabilities are off-ledger. No COA 2103 means hutang dagang is tracked in db.hutangDagang[] but has zero representation in the general ledger, balance sheet, or cash flow. Financial statements show zero supplier liabilities.	🔴 Critical	C7
+QRIS revenue is recorded as same-day cash (debit 1001). Actual QRIS settlement arrives T+1 to T+2 via aggregator. Cash balance overstated on day of sale; no clearing account exists to absorb timing difference.	🔴 Critical	C9
+All PG payments are invisible to the ledger. Payment gateway revenue is entirely absent from jurnalAkuntansi. Financial reports understate revenue by the sum of all PG-confirmed transactions.	🔴 Critical	C14
+Scholarship can be approved past quota. Quota check emits a warning toast but does not block approval. Program can exceed funded capacity silently.	🟡 Major	C11
+Denda is manually triggered. No auto-application means overdue accounts may go without penalty for arbitrary durations. AturanDenda config exists but no scheduler reads it.	🟡 Major	C6
+Pro-rata SPP is opt-in per session. A teller can generate full-nominal SPP for a late-arriving student without applying pro-rata — no system enforces the policy.	🟡 Major	C5
+Budget ceiling is never enforced. posAnggaranOps.anggaran is configured but no expenditure flow reads it. Departments can overspend with no friction or alert.	🟡 Major	C10
+Receipt numbers reset on page refresh. kwitansiCounter is module-scope, not persisted. After every browser refresh, receipt numbers restart from 1, creating duplicate receipt numbers across sessions.	🟡 Major	C15
+All transfers journal to BCA account (1002) regardless of actual receiving bank. Primary bank is BSI (COA 1003). Every bank journal entry is posted to the wrong account. BSI account balance in the system is always 0 at runtime.	🟡 Major	C3
+Late fee revenue is misclassified to 4004 (Pendapatan Kegiatan). Denda revenue is mixed with event/activity revenue. P&L analysis shows inflated event revenue and zero late fee revenue.	🟢 Minor	C8
+PPSB formulir revenue posted to 4004 (Kegiatan) instead of a formulir revenue account. Same misclassification.	🟢 Minor	C8
+4. Which Money Loops Depend on These Configs
+Config Gap	Loops Directly Affected
+C1 — PG credentials	Loop 3 (Payment Gateway) entirely
+C2 — COA per PG method	Loop 3, Loop 2 (billing with VA/QRIS metode)
+C3 — Bank account mapping	Loop 2 (all Transfer payments), Loop 5 (Transfer top-up), Loop 8 (commission payment)
+C4 — SPP due date configurable	Loop 2 (billing jatuh tempo hardcoded)
+C5 — Pro-rata default	Loop 2 (SPP generation)
+C6 — Auto denda trigger	Loop 2 (late payment → penalty billing)
+C7 — COA 2103 Hutang Dagang	Loop 7 (Procurement → receiving → supplier payment entirely off-ledger)
+C8 — COA 4009 Pendapatan Denda	Loop 2 (denda posted to wrong account), Loop 1 (formulir same gap)
+C9 — QRIS clearing account	Loop 6 (POS QRIS sales), Loop 2 (tagihan payment via QRIS)
+C10 — Budget ceiling	Loop 2 (expenditure), Loop 7 (procurement spend)
+C11 — Approval authority matrix	Loop 2 (transfer confirmation, scholarship, closing), Loop 10 (period closing), Loop 9 (refund approval), Loop 7 (PO approval — partially enforced)
+C12 — Wallet block enforcement	Loop 5, Loop 6 (SUSPENDED wallet accepted at POS)
+C13 — PG expiry enforcement	Loop 3 (MENUNGGU transactions never expire in practice)
+C14 — PG→tagihan linkage	Loop 3 → Loop 2 handoff (entirely broken)
+C15 — Receipt counter persistence	Loop 2, Loop 6 (duplicate kwitansi numbers after refresh)
+
+
+Act as ERP accounting systems auditor.
+
+Audit all hardcoded Chart of Account mappings in the codebase.
+
+Check:
+
+* every hardcoded account code used
+* what business event triggers each code
+* debit/credit logic tied to each code
+* whether mappings are internally consistent
+* duplicated mappings
+* conflicting mappings
+* account codes referenced but undefined in Chart of Accounts
+* whether any money events have no posting mapping
+
+Return:
+
+1. Complete hardcoded mapping inventory
+2. Mapping consistency risks
+3. Undefined or broken mappings
+4. Classify:
+
+* Stable but hardcoded
+* Fragile
+* Dangerous
+
+Do NOT refactor.
+Do NOT propose making it configurable yet.
+Audit only.
+
+
+hasilnya:
+
+AUDIT TASK 3 — HARDCODED COA MAPPING INVENTORY
+Pesantren OS · ERP Accounting Systems Audit · Read-only
+SECTION 1: COMPLETE HARDCODED MAPPING INVENTORY
+28 distinct write sites catalogued across the codebase.
+
+PANEL — FINANCE DOMAIN
+M-01 — TagihanTab.tsx: SPP Accrual Generation
+
+Field	Value
+Business event	Monthly SPP invoice generation (recognize receivable + revenue)
+Debit	'1101' Piutang SPP
+Credit	'4001' Pendapatan SPP
+refType	(inferred: 'pembayaran_tagihan' — verify)
+Notes	Correct accrual treatment. Pro-rata tiers 100%/66%/33% hardcoded in hitungProRataSPP(). jatuh_tempo hardcoded to year-month-10.
+M-02 — TagihanTab.tsx: Non-SPP Invoice Generation
+
+Field	Value
+Business event	Generate invoice for UANG_PANGKAL, SERAGAM, BUKU, KEGIATAN
+Debit	KREDIT_MAP[tipe] ?? '1101'
+Credit	pendapatanKredit[tipe] ?? '4004'
+Notes	Unmapped types fall back to '4004' (Pendapatan Kegiatan). Catch-all behavior conflates revenue from distinct sources.
+M-03 — CatatPembayaranModal.tsx: Tagihan Payment Recording
+
+Field	Value
+Business event	Staff records payment against existing tagihan
+Debit map	{ Tunai:'1001', Transfer:'1002', QRIS:'1002', VA:'1002', Wallet:'2101' }
+Credit map	{ SPP:'1101', UANG_PANGKAL:'1102', ASRAMA:'1101', FORMULIR:'1101', SERAGAM:'1101', BUKU:'1101', KEGIATAN:'1101' } fallback '4004'
+Notes	ASRAMA, FORMULIR, SERAGAM, BUKU, KEGIATAN all map to '1101' (Piutang SPP). These are not SPP receivables. Clearing ASRAMA/FORMULIR debt against the SPP receivable account creates false bucket balances. QRIS treated identically to Transfer (debit '1002') — contradicts commerceStore which treats QRIS as cash (debit '1001').
+M-04 — KonfirmasiTransferModal.tsx: Transfer Confirmation
+
+Field	Value
+Business event	Staff confirms bank transfer received for tagihan
+Debit	'1002' Bank
+Credit	tagihan.tipe === 'UANG_PANGKAL' ? '1102' : '1101'
+Notes	Consistent with M-03 for the two main receivable types. Correct logic for those two.
+M-05 — WalletTab.tsx: Panel-side Wallet Top-up
+
+Field	Value
+Business event	Staff records top-up to student wallet at panel
+Debit	metode === 'Transfer' ? '1002' : '1001'
+Credit	'2101' Titipan Wallet Santri
+Notes	Correct treatment. Increases cash/bank asset and wallet liability symmetrically.
+M-06 — PengeluaranTab.tsx: Expense Recording
+
+Field	Value
+Business event	Record operational expenditure
+Debit	`Beban ${kat?.nama ?? 'Lain-lain'}` — PLAIN LANGUAGE STRING
+Credit	'Kas' — PLAIN LANGUAGE STRING
+Notes	CRITICAL DEFECT. These are human-readable strings placed into COA code fields. "Beban Listrik", "Beban ATK", "Kas" will never match any chartOfAccounts.kode. BukuBesarPage for any 6xxx expense account will show zero activity. LaporanTab beban aggregation cannot read these entries. Every single expense transaction ever recorded carries this defect.
+M-07 — WakafTab.tsx: Wakaf Donation Recording
+
+Field	Value
+Business event	Record donation received for wakaf program
+Debit	'Kas' — PLAIN LANGUAGE STRING
+Credit	`Dana Wakaf ${program.nama}` — DYNAMIC PLAIN LANGUAGE STRING
+Notes	CRITICAL DEFECT. Same category as M-06. Dynamic string includes the program name, making every entry unique and unmatchable against any COA code. Wakaf fund balances are entirely invisible to the accounting system.
+M-08 — DendaPage.tsx: Late Fee Posting
+
+Field	Value
+Business event	Calculate and post late payment penalty on overdue tagihan
+Debit	tagihan.tipe === 'UANG_PANGKAL' ? '1102' : '1101' (existing receivable accounts)
+Credit	'4004' Pendapatan Kegiatan (catch-all)
+refType	'pembayaran_tagihan' — WRONG REFTYPE
+Notes	Debit side is incorrect: denda creates a new receivable obligation, not an increase to the original SPP/UP receivable. The code debits the existing receivable account which is semantically wrong. Code comment references '4009' as the intended denda revenue account — that account does not exist in COA seed. refType 'pembayaran_tagihan' misclassifies penalty income as bill payment in JurnalOtomatisPage aggregations.
+M-09 — PiutangPage.tsx: Bad Debt Write-off
+
+Field	Value
+Business event	Write off uncollectible non-santri receivable
+Debit	'5009' Beban Lain-lain
+Credit	'1101' Piutang SPP
+Notes	Generic expense account used instead of dedicated bad debt expense. Writing off non-santri piutang against '1101' (Piutang SPP) is semantically incorrect — non-santri receivables are not SPP receivables.
+M-10 — PengajuanBeasiswaPage.tsx: Scholarship Approval Journal
+
+Field	Value
+Business event	Finance approves scholarship application
+Debit	'5009' Beban Lain-lain
+Credit	tipe === 'UANG_PANGKAL' ? '1102' : '1101'
+Notes	Scholarship expense posted to generic 5009. Approval stage triggers journal write. See M-11 for duplicate risk. Quota warning is toast-only — does not block journal write. direviewOleh hardcoded to string 'Admin Keuangan' — no session reference.
+M-11 — PenerimaanBeasiswaPage.tsx: Scholarship Activation Journal
+
+Field	Value
+Business event	Activate scholarship (mark recipient as active)
+Debit	'5009' Beban Lain-lain
+Credit	tipe === 'UANG_PANGKAL' ? '1102' : '1101'
+Notes	IDENTICAL mapping to M-10 for same business event. If both approval (M-10) and activation (M-11) fire for the same scholarship/santri, the receivable is reduced twice and expense is doubled. No guard checks whether a journal was already posted for this scholarship.
+M-12 — JurnalManualPage.tsx: Manual Journal Entry
+
+Field	Value
+Business event	Staff manually records any accounting adjustment
+Debit	User-selected from COA dropdown
+Credit	User-selected from COA dropdown
+Notes	BROKEN PIPELINE. Approved entries are stored in db.jurnalManual[] — a separate array from db.jurnalAkuntansi[]. BukuBesarPage, JurnalOtomatisPage, LaporanTab all read only jurnalAkuntansi[]. Manual journals are approved but never materialize in the GL. All correcting entries and year-end adjustments are siloed and invisible to all financial reports.
+M-13 — ClosingPeriodPage.tsx: Period Closing
+
+Field	Value
+Business event	Accounting period close
+Journal entries generated	NONE
+Notes	Checklist is local state with UI checkboxes only — no validation against actual data. No closing entries written. No P&L-to-retained-earnings transfer. closedBy fallback hardcoded to 'staf-001'. Period closing is a UI state change with zero accounting consequence.
+PANEL — COMMERCE DOMAIN
+M-14 — commerceStore.ts: POS Sale
+
+Field	Value
+Business event	Complete sale transaction at POS
+Debit	wallet ? '2101' : '1001' (Wallet liability derecognition or Cash)
+Credit	'4008' Pendapatan POS
+Notes	QRIS payment defaults to cash path — debits '1001' (Tunai). QRIS is not immediate cash (T+1/T+2 settlement from aggregator). Panel-side QRIS contradicts M-03 which treats QRIS as bank transfer (debit '1002'). No QRIS clearing/aggregator receivable account. Split payment (partial wallet + partial cash) journal allocation needs verification for correct proportional split between '2101' and '1001'.
+M-15 — commerceStore.ts: POS Void
+
+Field	Value
+Business event	Void/cancel a completed sale transaction
+Variable	akunDebitVoid — INVERTED NAMING: variable named "debit" holds the cash/kredit account code
+Notes	The variable name inversion is evidence of a defect introduced during refactor. Whether the actual db.jurnalAkuntansi.push() call correctly assigns debit vs kredit sides requires direct verification at the push site — but the naming inversion means the reversal logic is at minimum untrustworthy without close inspection.
+M-16 — commerceStoreProduksi.ts: Batch Production Completion
+
+Field	Value
+Business event	Confirm production batch complete (raw materials consumed, finished goods created)
+Debit	'5010' HPP Produksi
+Credit	'1202' Persediaan Konsumsi
+Notes	Raw material cost expensed as COGS at production time. Finished goods are not capitalized to a separate finished-goods inventory account — they flow directly to HPP. This is a production-accounting design choice, not necessarily a defect, but means inventory balance understates the value of goods-in-progress.
+M-17 — commerceStoreProduksi.ts: Waste Approval
+
+Field	Value
+Business event	Approve waste log (spoiled or discarded material)
+Debit	'5011' Kerugian Waste
+Credit	'1202' Persediaan Konsumsi
+Notes	Correct and distinct from M-16. Appropriate loss account.
+M-18 — commerceStoreProduksi.ts: MTO Order Completion
+
+Field	Value
+Business event	Complete made-to-order (FC) production order
+Journal entries	NONE
+Notes	selesaikanOrderMTO() writes no journal entry. Raw materials consumed during MTO production are not expensed. MTO production cost is entirely unrecorded in the GL — unlike batch production (M-16) which does post COGS.
+M-19 — KomisiHarianPage.tsx: Daily Commission Accrual
+
+Field	Value
+Business event	Approve daily consignment commission calculation
+Debit	'5012' Beban Komisi Konsinyasi
+Credit	'2102' Hutang Komisi Konsinyasi
+Notes	Correct accrual entry. Creates the liability before payment. This is the intended first leg of the commission cycle.
+M-20 — BayarKomisiModal.tsx: Commission Payment (Path A)
+
+Field	Value
+Business event	Pay accrued consignment commission to partner
+Debit	'2102' Hutang Komisi Konsinyasi
+Credit	Tunai ? '1001' : '1002'
+refType	'komisi_konsinyasi'
+Notes	Correct liability settlement — second leg of commission cycle started in M-19. This is one of two code paths that execute the same journal.
+M-21 — HutangKomisiKonsinyasiPage.tsx: Commission Payment (Path B)
+
+Field	Value
+Business event	Pay consignment commission (alternative UI path)
+Debit	'2102'
+Credit	Tunai ? '1001' : '1002'
+Notes	EXACT DUPLICATE of M-20. Same account codes, same logic, different file. If both UI paths are accessible for the same commission obligation, the liability is settled twice in the GL: debit 2102 appears twice (over-clearing the payable), cash credit appears twice (under-stating cash balance).
+M-22 — NotaKreditPanel.tsx: Credit Note Processing
+
+Field	Value
+Business event	Process credit note bridging Commerce return to Finance
+Debit	'2001' Hutang Usaha (general payable)
+Credit	'1202' Persediaan Konsumsi
+Notes	Uses '2001' (generic Hutang Usaha) rather than a supplier-specific payable. A purchase return should reduce inventory (debit reduction) and reduce the supplier liability — but here the credit side is '1202' (inventory), which means inventory is being credited (reduced) while payable is debited (reduced). The direction is plausible for a purchase return, but using '2001' instead of a supplier-tracked account breaks AP aging.
+PORTAL APP
+M-23 — DaftarPage.tsx: PPSB Formulir Payment
+
+Field	Value
+Business event	Prospective student pays registration fee at portal
+Debit	'1001' Kas
+Credit	'4004' Pendapatan Kegiatan
+refType	'biaya_formulir_ppsb'
+Notes	Runs in portal's isolated localStorage — invisible to panel GL. Uses '4004' (catch-all event revenue) rather than a dedicated formulir revenue account. Journal only fires if biayaFormulir > 0 && paymentDone.
+M-24 — TagihanOrtuPage.tsx: Parent Portal Payment
+
+Field	Value
+Business event	Parent pays tagihan through parent portal
+Debit	'1002' Bank — ALWAYS hardcoded to BCA regardless of payment method
+Credit	kreditMap[tagihan.tipe] ?? '4004'
+Notes	Runs in portal's isolated localStorage — invisible to panel GL. Fixed debit '1002' (BCA) regardless of whether parent paid via QRIS, GoPay, VA BRI, or OVO. All parent payments appear to be BCA bank receipts. No payment method routing.
+M-25 — WalletOrtuPage.tsx: Parent-initiated Wallet Top-up
+
+Field	Value
+Business event	Parent tops up student wallet via parent portal
+Debit	metodeMap[topupMetode] ?? '1001'
+Credit	'2101' Titipan Wallet Santri
+Notes	Runs in portal's isolated localStorage — invisible to panel GL. Creates wallet liability entry that panel-side top-up (M-05) also creates for the same event, with no coordination.
+PANEL — PPSB DOMAIN
+M-26 — PembatalanPage.tsx: Registration Cancellation Refund
+
+Field	Value
+Business event	Approved cancellation refund paid to applicant
+Debit	'4004' Pendapatan Kegiatan (revenue reversal)
+Credit	'1001' Kas
+refType	'refund_pembatalan'
+Notes	Debiting revenue to reverse is conceptually correct (contra-revenue). '4004' is the same account used in M-23 for the original formulir receipt, so the reversal matches the original posting account. Cash outflow (credit '1001') is correct.
+PROCUREMENT DOMAIN
+M-27 — Procurement payment journals
+
+Field	Value
+Business event	Supplier payment, goods receipt, payable creation
+Account	'2103' (Hutang Dagang) — referenced in codebase but absent from COA seed
+Notes	All procurement payable entries reference an account that does not exist in db.chartOfAccounts. BukuBesarPage has no account name to display. Liability balance cannot be verified against COA.
+M-28 — Seed jurnalAkuntansi (jurnal-001 to jurnal-024): Historical SPP Payment Entries
+
+Field	Value
+Event class	SPP payments in seed data
+Credit	'4001' Pendapatan SPP (cash basis — revenue at receipt)
+Notes	Seed entries treat SPP payment as direct revenue recognition. Runtime CatatPembayaranModal (M-03) treats it as receivable clearance (kredit:'1101'). These are two fundamentally different accounting models: seed = cash basis, runtime = accrual. Any historical report that mixes seed entries with runtime entries produces internally inconsistent results.
+SECTION 2: MAPPING CONSISTENCY RISKS
+RISK-01: Plain Language Strings as COA Codes — Total GL Blindspot
+
+Sites: M-06 (PengeluaranTab), M-07 (WakafTab)
+Severity: 🔴 CRITICAL
+PengeluaranTab writes: debit = "Beban Listrik", kredit = "Kas". WakafTab writes: debit = "Kas", kredit = "Dana Wakaf Pembangunan Masjid Al-Madinah".
+These strings will never match any chartOfAccounts.kode. BukuBesarPage filtering jurnalAkuntansi by account code finds zero matches. All 6xxx expense account balances appear as zero in any derived report despite real spending. Laba Rugi beban totals are systematically understated. Wakaf fund tracking through accounting is impossible.
+Volume impact: Every single expense entry and every wakaf donation ever recorded in the system carries this defect.
+RISK-02: Two Accounting Models for SPP — Seed vs. Runtime
+
+Sites: M-28 (seed) vs. M-01 + M-03 (runtime)
+Severity: 🔴 CRITICAL
+Seed journals: payment → kredit:'4001' (direct revenue recognition, cash basis)
+Runtime M-01: invoice generation → debit:'1101', kredit:'4001' (accrual — recognize receivable)
+Runtime M-03: payment → debit:'1001', kredit:'1101' (accrual — clear receivable)
+Historical data and live data implement different accounting treatments. Any period that mixes seed with runtime data will double-count revenue (accrual recognition at invoice + cash recognition at seed) or produce unbalanced entries. Neraca and Laba Rugi for any period including seed data are unreliable.
+RISK-03: Duplicate Journal Paths
+
+Commission Payment (M-20 + M-21):
+
+BayarKomisiModal and HutangKomisiKonsinyasiPage write identical debit:'2102', kredit:'1001'/'1002'
+If both UI paths fire for the same commission obligation: 2102 liability is cleared twice (net debit 2× nominal), cash is credited twice (cash balance understated by 2× nominal)
+No guard exists to prevent this
+Scholarship Journal (M-10 + M-11):
+
+PengajuanBeasiswaPage (approval) and PenerimaanBeasiswaPage (activation) write identical journal for same santri/scholarship
+If both fire: receivable reduced twice, expense doubled
+No idempotency check on penerimaanBeasiswaId or pengajuanId in the journal push
+RISK-04: Catch-all Revenue Account '4004' Overloaded
+
+Used by: M-02 (tagihan fallback), M-03 (kredit fallback), M-08 (denda income), M-23 (formulir), M-24 (parent portal fallback), M-26 (reversal)
+Revenue from registration fees, late penalties, event billing, and general-purpose income is aggregated into one account
+SumberPendapatanPage and revenue drill-downs cannot distinguish formulir income from denda income from KEGIATAN tagihan without parsing refType — and denda refType is misclassified as 'pembayaran_tagihan' (see RISK-07)
+RISK-05: QRIS Payment Method Inconsistency Across Files
+
+commerceStore (POS): QRIS → debit '1001' (Tunai/Cash)
+CatatPembayaranModal: QRIS → debit '1002' (Bank)
+TagihanOrtuPage: always '1002' regardless of method
+Three sites, three different treatments. QRIS is not immediate cash (T+1/T+2 settlement). Debiting cash immediately overstates cash balance by the unsettled QRIS amount. No QRIS aggregator receivable account exists in the COA.
+RISK-06: Portal Journals Permanently Invisible to Panel
+
+Sites: M-23, M-24, M-25
+Portal app (port 5173) writes to its own localStorage. Panel (port 5174) has a separate localStorage instance.
+Journal entries for: PPSB formulir payment, parent bill payment (entire portal Tagihan), parent wallet top-up — none reach db.jurnalAkuntansi in the panel.
+Finance reports built in panel have zero visibility into portal-side revenue events. These are not trivial amounts — portal-side parent bill payments and formulir revenue could represent a significant share of cash inflows.
+This is architectural (separate Vite apps), but the current code treats portal journals as if they had GL effect. They do not.
+RISK-07: refType Misclassification
+
+DendaPage uses refType:'pembayaran_tagihan' for denda (penalty) entries
+JurnalOtomatisPage summary cards and any refType-based reporting will aggregate denda amounts under the payment bucket
+Penalty income is operationally and categorically distinct from invoice payment. Misclassification makes cash flow analysis and revenue breakdown inaccurate.
+SECTION 3: UNDEFINED OR BROKEN MAPPINGS
+BROKEN-01: Account '2103' Referenced, Absent from COA Seed
+
+Expected: Hutang Dagang (Supplier Payable)
+Found in: Procurement payment flows
+Absent from: db.chartOfAccounts (36-account seed has no 2103 entry)
+Impact: Procurement payable balance has no COA anchor. BukuBesarPage page cannot resolve account name. AP aging based on COA lookup fails silently.
+BROKEN-02: Account '4009' — Exists in Comment, Not in COA
+
+Expected: Pendapatan Denda (Late Fee Revenue)
+Found: DendaPage comment — // TODO: gunakan 4009 atau 4004 sebagai fallback
+Absent from: db.chartOfAccounts
+Current behavior: Code falls through to '4004'. The comment creates expectation of an account that does not exist.
+BROKEN-03: Account '1103' (Piutang Denda) — Conceptually Required, Absent Everywhere
+
+Expected: Receivable for late fees charged but not yet paid
+Found: Nowhere in COA, nowhere in runtime code
+Current behavior: DendaPage debits '1101' or '1102' (SPP/UP receivable) instead of creating a distinct denda receivable
+Impact: Late fee charges are posted into SPP/UP receivable buckets. Aging reports for SPP receivables are inflated by penalty amounts. Recovery tracking for penalties is impossible.
+BROKEN-04: PengeluaranTab — Non-Code Strings in COA Code Fields (see also M-06)
+
+jurnalAkuntansi.debit receives: "Beban Listrik", "Beban ATK", "Beban Lain-lain" etc.
+jurnalAkuntansi.kredit receives: "Kas"
+Match to any chartOfAccounts.kode: zero
+Operational consequence: BukuBesarPage for all 6xxx accounts shows zero activity. Laba Rugi beban line is systematically zero regardless of actual spending.
+BROKEN-05: WakafTab — Non-Code Strings in COA Code Fields (see also M-07)
+
+jurnalAkuntansi.kredit receives: "Dana Wakaf Pembangunan Masjid Al-Madinah", "Dana Wakaf Beasiswa Santri Berprestasi" etc.
+Each donation produces a unique kredit string
+No 6xxx (Dana Khusus) account exists for Wakaf fund tracking in the COA
+Operational consequence: Wakaf fund balances cannot be derived from journal entries. Program-level fund tracking is entirely UI-state, not GL-backed.
+BROKEN-06: jurnalManual[] Never Posts to jurnalAkuntansi[] (see M-12)
+
+JurnalManualPage writes approved entries to db.jurnalManual[]
+All financial reports read db.jurnalAkuntansi[] only
+jurnalManual[] is a dead-end array — entries are approved but never materialize in the GL
+Correcting entries, accrual adjustments, reclassifications — all invisible to every report
+BROKEN-07: MTO Completion Has No Journal (see M-18)
+
+selesaikanOrderMTO() closes an MTO order
+No journal entry written
+Unlike batch production (M-16: debit 5010, credit 1202), MTO production cost is entirely unrecorded
+HPP for MTO products is not captured anywhere in the GL
+BROKEN-08: Period Closing Generates No Entries (see M-13)
+
+ClosingPeriodPage.tsx sets periode.status = 'DITUTUP'
+No income summary entry, no retained earnings transfer, no closing journals
+NeracaPage uses hardcoded balances anyway — but even if it were GL-derived, closing would produce no usable equity update
+Period closing is a UI state flag with no accounting substance
+BROKEN-09: Denda refType Misclassification (see RISK-07)
+
+DendaPage writes refType:'pembayaran_tagihan'
+Penalty charges appear in payment reporting, not in a penalty/denda category
+JurnalOtomatisPage refType grouping aggregates denda as bill payments
+BROKEN-10: POS Void Variable Naming Inversion (see M-15)
+
+akunDebitVoid holds the cash/kredit side account code
+Variable name says "debit" — actual value is the kredit account
+Reversal correctness unconfirmed without direct inspection of the push() call site
+SECTION 4: CLASSIFICATION
+STABLE BUT HARDCODED
+Correct accounting logic, appropriate account codes, low change risk. Changing requires a code edit but current behavior is acceptable.
+
+Site	File	Business Event	Mapping
+M-01	TagihanTab	SPP accrual	D:1101 / K:4001
+M-04	KonfirmasiTransferModal	Transfer confirmation	D:1002 / K:1101 or 1102
+M-05	WalletTab	Panel wallet top-up	D:1001 or 1002 / K:2101
+M-16	commerceStoreProduksi	Batch production	D:5010 / K:1202
+M-17	commerceStoreProduksi	Waste approval	D:5011 / K:1202
+M-19	KomisiHarianPage	Commission accrual	D:5012 / K:2102
+M-20	BayarKomisiModal	Commission payment	D:2102 / K:1001 or 1002
+M-26	PembatalanPage	Refund	D:4004 / K:1001
+FRAGILE
+Correct intent, wrong or oversimplified account code. Produces misleading reports but does not crash. Survives current scale but will produce incorrect outputs under scrutiny.
+
+Site	File	Fragility
+M-02	TagihanTab	Fallback '4004' conflates non-SPP tagihan revenue
+M-03	CatatPembayaranModal	ASRAMA/FORMULIR/SERAGAM/BUKU/KEGIATAN all routed to '1101' (SPP receivable)
+M-08	DendaPage	Wrong debit account (existing receivable instead of new piutang denda); wrong revenue account (4004); wrong refType
+M-09	PiutangPage	Write-off against '1101' for non-santri receivable; generic 5009 expense
+M-10	PengajuanBeasiswaPage	Scholarship uses generic 5009 expense; hardcoded direviewOleh
+M-11	PenerimaanBeasiswaPage	Duplicate of M-10 — double-posting risk for same scholarship
+M-14	commerceStore (POS)	QRIS debits cash '1001' — no settlement account; contradicts M-03
+M-21	HutangKomisiKonsinyasiPage	Duplicate commission payment path — double-settlement risk
+M-22	NotaKreditPanel	Uses '2001' general payable vs supplier-tracked; credit-note direction questionable
+M-23	DaftarPage (portal)	Formulir to '4004'; runs in isolated portal localStorage
+M-24	TagihanOrtuPage (portal)	Always debits '1002' (BCA) regardless of payment method; isolated localStorage
+M-25	WalletOrtuPage (portal)	Isolated localStorage — duplicate liability creation risk
+M-28	Seed jurnalAkuntansi	Cash-basis treatment contradicts accrual-basis runtime code
+DANGEROUS
+Produces corrupted GL data, permanently invisible entries, inverted postings, or zero financial reports. Active misleading of any user who relies on the accounting output.
+
+Site	File	Defect
+M-06	PengeluaranTab	Plain-language strings in COA fields — all expenses are GL-invisible
+M-07	WakafTab	Plain-language strings in COA fields — all wakaf donations are GL-invisible
+M-12	JurnalManualPage	Approved journals post to dead-end array — all manual adjustments are invisible to GL
+M-13	ClosingPeriodPage	No closing entries generated — period close is UI ceremony only
+M-15	commerceStore (void)	Variable naming inversion — reversal correctness unverified
+M-18	commerceStoreProduksi (MTO)	No journal on MTO completion — MTO production cost entirely unrecorded
+M-23–25	All portal journals	Run in isolated localStorage — zero GL impact in panel; portal revenue is invisible to finance
+Totals:
+
+Write sites catalogued: 28
+Stable but hardcoded: 8
+Fragile: 13
+Dangerous: 7
+Broken/undefined mappings: 10
+Missing COA accounts: 3 ('2103', '4009', '1103')
+Accounts referenced by runtime code but absent from COA seed: 3
+Money events with no posting at all: 3 (MTO completion, period closing, approved manual journals)
+
+
+
+GO-LIVE CONTAINMENT TRIAGE
+Based on Trace Audit · Config Audit · COA Audit
+DEFECT 1 — PengeluaranTab: Plain-Language Strings as COA Codes
+Nature of defect
+Every expense entry writes "Beban Listrik", "Beban ATK", "Kas" as the debit/kredit values in jurnalAkuntansi. These strings match no entry in chartOfAccounts.kode. The entire 6xxx expense account group is GL-invisible.
+
+True stop-ship assessment: YES
+
+This is not a subtle edge case. The Laba Rugi report will show zero beban/expense regardless of actual spending. Any finance user who opens the P&L on day one will see the system reporting zero operating costs. That is not a data quality issue — that is the system actively lying about the financial position. No finance team can operate on a Laba Rugi that is structurally wrong for all expense lines.
+
+There is no procedural workaround. You cannot manually reconcile entries that were never written to the GL with valid codes. The entries exist in jurnalAkuntansi[] — they are just permanently invisible to every report that filters by COA code.
+
+Minimal containment action
+In PengeluaranTab.tsx: replace the string template literals with a BEBAN_COA_MAP object keyed on kategoriPengeluaran.nama or kategoriPengeluaran.id, mapping to the appropriate 6xxx COA code. Add a fallback code (e.g., '6099' Beban Lain-lain) for unmapped categories. Same for the kredit side — replace 'Kas' with '1001'. This is one file, approximately 10–15 lines. Not an architecture change.
+
+Verdict: P0 — Must Contain Before Launch
+
+DEFECT 2 — Manual Journals Dead-End Outside GL
+Nature of defect
+JurnalManualPage.tsx stores approved entries in db.jurnalManual[]. All financial reports — BukuBesarPage, LaporanTab, JurnalOtomatisPage — read only db.jurnalAkuntansi[]. Approved manual journals never reach the GL. Staff can approve a correcting entry, see a confirmation, and that entry has zero effect on any report.
+
+True stop-ship assessment: YES — with a bounded window
+
+At the moment of launch, the damage is contained: the system is new, there are no entries to correct yet, and opening balances have not been entered. The defect is latent, not immediately destructive. However, it becomes a stop-ship the moment accounting staff try to use it for anything real — opening balance entries, period-start accruals, reclassifications after finding M-06/M-07 string entries. The first week of live operation will generate manual journal needs.
+
+The procedural workaround is weak: instruct staff not to use JurnalManualPage for any critical entry. This is operationally unsustainable and creates a false sense of control — staff will approve entries and believe they have posted, when they have not.
+
+Minimal containment action
+In JurnalManualPage.tsx: in the approve handler, after updating jurnalManual[idx].status = 'APPROVED', also push the same entry (mapped from JurnalManual fields to JurnalAkuntansi shape) into db.jurnalAkuntansi. This is one additional array push in one code path. Alternatively, add a read-side union in BukuBesarPage to also read from jurnalManual where status === 'APPROVED'. Either approach is surgical.
+
+If neither is feasible before launch: add a visible permanent banner to JurnalManualPage stating "Entri jurnal manual belum terhubung ke laporan keuangan. Gunakan hanya untuk dokumentasi sementara." This does not fix the defect but prevents silent trust in a broken feature.
+
+Verdict: P0 — Must Contain Before Launch
+If the code fix cannot land before launch: the page must be either disabled or carry an explicit persistent warning. Approving journals that silently disappear is worse than no manual journal page at all.
+
+DEFECT 3 — Account '2103' Missing from COA Seed
+Nature of defect
+Procurement payment flows write journal entries referencing debit: '2103' (Hutang Dagang / Supplier Payable). Account '2103' does not exist in db.chartOfAccounts seed. BukuBesarPage cannot resolve the account name. AP aging and liability reporting for supplier payables have no COA anchor.
+
+True stop-ship assessment: CONDITIONAL
+
+The defect severity is entirely dependent on launch scope.
+
+If the Procurement module (PO → Penerimaan → HutangDagang → Pembayaran Supplier) is included in launch: this is P0. The AP liability account is a core balance sheet line. Having an unresolvable account code means the Neraca cannot correctly state total liabilities, and BukuBesarPage for 2103 is blank.
+
+If Procurement is deferred from launch scope: this is P2. The defect exists but is never triggered.
+
+Minimal containment action
+This is the cheapest fix in the entire triage. Add one record to db.chartOfAccounts:
+
+
+{ kode: '2103', nama: 'Hutang Dagang / Hutang Supplier', tipe: 'Liabilitas', level: 2, saldoNormal: 'kredit', isDefault: true }
+This is a pure data change in db.ts. No code change required. Zero regression risk.
+
+Verdict:
+
+P0 if Procurement is in launch scope — fix is one data record, no reason to defer
+P2 if Procurement is deferred — no trigger, no impact
+DEFECT 4 — Portal Journals Isolated from Panel GL
+Nature of defect
+Portal app (port 5173) writes jurnalAkuntansi entries — for PPSB formulir payment, parent bill payment, parent wallet top-up — into portal's own localStorage instance. Panel (port 5174) has a separate localStorage. These journal entries are permanently invisible to panel's GL, Laba Rugi, Arus Kas, and Neraca.
+
+True stop-ship assessment: NO — with important qualification
+
+This is an architectural consequence that CLAUDE.md explicitly documents and accepts: "Data yang disubmit di portal tidak akan otomatis muncul di panel selama masih mock. Koneksi realtime portal → panel hanya bisa dengan Supabase." The system's own architecture document designates this as a known, intentional limitation of the mock-data phase, to be resolved when Bobi integrates Supabase.
+
+The additional mitigating factor: the portal-side payment flows are already simulated. simulatePay() is a setTimeout. The journal entries written by the portal are themselves mock artifacts of a simulated payment — not records of a real transaction. Removing them would not degrade real financial reporting; they were never real GL entries to begin with.
+
+The existing operational flow already accounts for this: parent uploads bukti transfer → finance staff sees it in TagihanTab.tsx → staff confirms via KonfirmasiTransferModal.tsx → panel-side journal posts correctly. The panel confirmation is the real GL entry. The portal journal is redundant noise that happens to be isolated.
+
+Minimal containment action
+No code change required. The procedural workaround is already the designed workflow. Document explicitly for finance staff: all revenue entries originate from panel-side confirmation actions, not from portal submissions. Portal submissions are requests; panel confirmations are GL events.
+
+For the PPSB formulir: the panel does not have a corresponding confirmation flow (formulir is paid on portal only with no panel-side confirmation step). This is the one gap where portal-side formulir revenue has no panel-side GL equivalent at all. This is a scope issue (no panel formulir confirmation flow exists), not a technical defect that containment can address before launch.
+
+Verdict: P2 — Defer
+Architectural consequence of mock-data two-app design. Real fix requires Supabase. Existing panel-side payment confirmation workflow serves as the operational substitute for all tagihan payments. PPSB formulir revenue gap is a scope item, not a containment item.
+
+TRIAGE SUMMARY
+Defect	Stop-Ship?	Verdict	Minimal Action
+PengeluaranTab string postings	YES — Laba Rugi shows zero expenses	P0	Replace string literals with BEBAN_COA_MAP in one file
+Manual journals dead-end	YES — approved corrections silently disappear	P0	Push approved entries to jurnalAkuntansi[] in approve handler, or add persistent "not connected" banner
+Account 2103 missing from COA	YES if Procurement live	P0 or P2	Add one COA record to db.ts seed (zero-risk data fix)
+Portal journal isolation	No — by design in mock phase	P2	No code change; document panel confirmation as GL source of truth
+Immediate action sequence if going live:
+
+Fix PengeluaranTab COA mapping — Laba Rugi integrity
+Fix or gate JurnalManualPage — prevent silent entry disappearance
+Add 2103 to COA seed if Procurement is in scope — one line, do it regardless
+Portal isolation — accept, document, Bobi resolves at Supabase integration
+
+
+Now I have all the exact data needed. Writing the patch plan.
+
+IMPLEMENTATION PATCH PLAN — THREE GO-LIVE CONTAINMENT FIXES
+PATCH 1 — PengeluaranTab: Replace String Names with COA Codes
+Exact Files Touched
+File	Change Type
+apps/panel/src/pages/finance/tabs/PengeluaranTab.tsx	Primary — 2 lines replaced, 1 const added
+packages/shared/src/mock/db.ts	Verify-and-fix — check seed jurnalAkuntansi pengeluaran entries for string values
+Smallest Safe Change
+What to replace — lines 55–56, inside the db.jurnalAkuntansi.push() block:
+
+
+// BEFORE (current broken code):
+debit: `Beban ${kat?.nama ?? 'Lain-lain'}`,
+kredit: 'Kas',
+
+// AFTER:
+debit: BEBAN_MAP[kategoriId] ?? '5009',
+kredit: metodeBayar === 'Transfer' ? '1002' : '1001',
+New const to add (top of file, before the component function):
+
+
+const BEBAN_MAP: Record<string, string> = {
+  'katpel-1': '5001',  // Gaji & Tunjangan   → Beban Gaji & Tunjangan
+  'katpel-2': '5009',  // Operasional         → Beban Lain-lain (catch-all: category covers both Listrik and ATK)
+  'katpel-3': '5005',  // Pemeliharaan        → Beban Pemeliharaan
+  'katpel-4': '5003',  // Konsumsi            → Beban Konsumsi
+  'katpel-5': '5006',  // Logistik            → Beban Logistik
+  'katpel-6': '5007',  // Pengadaan Aset      → Beban Pengadaan Aset
+  'katpel-7': '5009',  // Lain-lain           → Beban Lain-lain
+}
+Context available at the write site — both kategoriId (state, line 21) and metodeBayar (state, line 24) are already in scope. No additional data fetching needed.
+
+QRIS kredit decision: metodeBayar === 'QRIS' falls to the else branch, debiting '1001' (Tunai). This is consistent with POS commerce behavior and appropriate for small petty-cash-style operational expenses. Document this decision as a containment choice.
+
+Seed check (db.ts): Seed jurnalAkuntansi has a comment at line 1260: // Pengeluaran — Kredit 1001 (Kas Tunai). The seed pengeluaran journal entries are likely in the same string-name format. These are static historical entries that the component will never regenerate, so they must be manually fixed in the seed alongside this patch. Before implementing, grep for refType: 'pengeluaran' in the jurnalAkuntansi seed block and replace any debit values that are strings with the correct 5xxx codes using the same BEBAN_MAP logic, cross-referencing the pengeluaran seed's kategoriId field.
+
+Regression Risks
+Risk 1 — JurnalOtomatisPage display format change
+The Debit column previously showed "Beban Listrik" (human-readable string). After the fix it shows "5009" (a code number). If JurnalOtomatisPage resolves COA codes to account names via a lookup, this is correct. If it renders the raw debit field as-is, the column becomes a number where it was a name. Verify JurnalOtomatisPage rendering before and after. Risk level: low (display only), no data corruption.
+
+Risk 2 — BukuBesarPage 5xxx accounts change from zero to populated
+All 5001–5009 accounts will suddenly show activity. This is the correct behavior but is a visible change. If a demo is in progress and BukuBesar was relied upon to show "no expenses yet," this breaks that expectation.
+
+Risk 3 — Laba Rugi beban totals become non-zero
+If LaporanTab sums jurnalAkuntansi by account group, beban totals shift from zero to real amounts. This is the goal. Verify no hardcoded zero-check exists in the report logic.
+
+Risk 4 — No TypeScript changes required
+debit and kredit fields in JurnalAkuntansi are typed as string. Replacing one string with another is type-safe. Zero TS errors introduced.
+
+Manual Tests After Patch
+T1.1 — New entry writes correct COA code
+Record new pengeluaran: category "Gaji & Tunjangan", Rp 500.000, method Tunai. Open DevTools → JSON.parse(localStorage.getItem('pesantren_os_db')).jurnalAkuntansi → find newest entry. Assert: debit === '5001', kredit === '1001', refType === 'pengeluaran'.
+
+T1.2 — Transfer method routes to bank account
+Record new pengeluaran: category "Pemeliharaan", method Transfer. Assert in localStorage: kredit === '1002'.
+
+T1.3 — Fallback fires on unknown category
+If kategoriId is ever empty or unrecognized, assert debit === '5009' (fallback). Test by temporarily removing one entry from BEBAN_MAP.
+
+T1.4 — BukuBesar reflects new entry
+Open Finance → Akuntansi → Buku Besar → select "5001 Beban Gaji & Tunjangan". Assert: the entry from T1.1 appears in the ledger.
+
+T1.5 — Laba Rugi shows non-zero beban
+Open Finance → Laporan → Laba Rugi. Assert: at least one beban line has a non-zero value after the new entries.
+
+T1.6 — All seven categories produce valid codes
+Repeat T1.1 for each katpel-1 through katpel-7. Assert each produces a 4-digit numeric code string, never a string containing "Beban" or "Kas".
+
+PATCH 2 — JurnalManualPage: Connect Approved Journals to GL
+Exact Files Touched
+File	Change Type
+apps/panel/src/pages/finance/akuntansi/JurnalManualPage.tsx	Two insertion points: direct-post path and approve-from-draft handler
+packages/shared/src/types/index.ts	Add 'jurnal_manual' to JurnalAkuntansi.refType union
+Smallest Safe Change
+Part A — types/index.ts
+
+Find the refType string union on the JurnalAkuntansi interface. Add one literal:
+
+
+// ADD to existing union:
+| 'jurnal_manual'
+Part B — JurnalManualPage.tsx: understand the baris structure before implementing
+
+Each JurnalManual.baris item has { kodeAkun: string, posisi: 'Debit'|'Kredit', nominal: number }. A JurnalAkuntansi entry expects a single { debit: string, kredit: string, nominal: number } record. The mapping requires splitting multi-line baris into paired entries.
+
+Pairing logic (add as a named helper inside the file scope, not exported):
+
+
+function pushJurnalManualToGL(jurnal: JurnalManual) {
+  const debitBaris = jurnal.baris.filter(b => b.posisi === 'Debit')
+  const kreditBaris = jurnal.baris.filter(b => b.posisi === 'Kredit')
+  const primaryKredit = kreditBaris[0]?.kodeAkun ?? ''
+  debitBaris.forEach(b => {
+    db.jurnalAkuntansi.push({
+      id: generateId('jurnal'),
+      tanggal: jurnal.tanggal,
+      keterangan: jurnal.deskripsi,
+      debit: b.kodeAkun,
+      kredit: primaryKredit,
+      nominal: b.nominal,
+      refId: jurnal.id,
+      refType: 'jurnal_manual',
+    })
+  })
+}
+Known limitation of this approach (must be documented in a comment at the call site): For compound credit journals (single debit, multiple credit baris), only the first kredit account is recorded as the paired kredit. Compound debit journals (multiple debits, single credit) are handled correctly — one GL entry per debit line. For the common two-line case the result is exact. Full compound normalization is deferred.
+
+Insertion point 1 — direct-post path (around line 78–79)
+The jurnal local object is complete at this point (all baris set). Insert the call immediately after db.jurnalManual.push(jurnal) (line 79) and before persistDb() (line 80):
+
+
+db.jurnalManual.push(jurnal)
+pushJurnalManualToGL(jurnal)   // ← INSERT HERE
+persistDb()
+Insertion point 2 — approve-from-draft handler (around line 207–211)
+The db.jurnalManual[idx] object is fully updated at this point. Insert after db.jurnalManual[idx].auditLog.push(...) (line 210) and before persistDb() (line 211):
+
+
+db.jurnalManual[idx].auditLog.push({ ... })
+pushJurnalManualToGL(db.jurnalManual[idx])   // ← INSERT HERE
+persistDb()
+What generateId requires — generateId is already imported at line 3. No new imports.
+
+Regression Risks
+Risk 1 — Double-posting if approve button not disabled after first click
+If the approve button remains clickable after the first approval (no disabled state or immediate UI removal), clicking it twice runs the GL push twice. The jurnalManual[idx].status is set to 'Posted' on first click — add an early-return guard at the top of the approve handler: if (db.jurnalManual[idx].status === 'Posted') return. Verify whether this guard already exists. If not, this is a one-line safety addition alongside the patch.
+
+Risk 2 — JurnalOtomatisPage handling of new refType
+JurnalOtomatisPage groups entries by refType. If it uses a hardcoded set of known refTypes for its summary cards, the new 'jurnal_manual' group may appear as an unlabeled row or be silently omitted. Neither outcome is a crash, but verify the component's grouping logic accepts dynamic refType values. If it uses Object.groupBy or equivalent dynamic grouping, no issue. If it has a switch/case on known refTypes, the 'jurnal_manual' group falls to the default and needs a label added.
+
+Risk 3 — Existing seed jurnalManual records stay disconnected
+Two seed jurnalManual records exist in db.ts (the seed data at line ~1490-1498). These were created before the fix and their baris have never been pushed to jurnalAkuntansi. The fix only fires on new posting actions — seed data is not retroactively corrected. This is expected and must be documented. If pre-populated seed journals must appear in BukuBesar from day one, the implementer should also run pushJurnalManualToGL() on each seed jurnalManual record as a one-time migration call during loadDb().
+
+Risk 4 — Hardcoded identities not introduced by this patch
+postedBy: 'staf-001' (line 209) and createdBy: 'staf-003' (line 70) are pre-existing hardcoded strings unrelated to this patch. Do not touch them.
+
+Risk 5 — No structural change to jurnalManual
+This patch reads from jurnalManual and pushes to jurnalAkuntansi — it does not mutate any jurnalManual fields. The jurnalManual approval workflow is unchanged. Rollback risk: zero.
+
+Manual Tests After Patch
+T2.1 — Simple journal posts to GL on direct-post
+Open Finance → Akuntansi → Jurnal Manual → Buat Jurnal. Enter: Debit 5005 (Beban Pemeliharaan) Rp 350.000 | Kredit 1001 (Kas Tunai) Rp 350.000. Set "Simpan sebagai: Posted" (direct post). Submit.
+Open DevTools → check jurnalAkuntansi array. Assert: new entry with debit: '5005', kredit: '1001', nominal: 350000, refType: 'jurnal_manual', refId matching the new jurnalManual id.
+
+T2.2 — Draft → approve path posts to GL
+Create same journal but save as Draft. Find it in the list. Click the approve/post button.
+Assert in jurnalAkuntansi: same entry as T2.1. Assert in jurnalManual: status === 'Posted'.
+
+T2.3 — BukuBesar shows the entry on debit account side
+Open Finance → Akuntansi → Buku Besar → select account "5005 Beban Pemeliharaan". Assert: the T2.1 entry appears in the ledger with correct tanggal, keterangan, and nominal.
+
+T2.4 — BukuBesar shows the entry on credit account side
+Select account "1001 Kas Tunai". Assert: the same entry appears on the credit (kredit) side.
+
+T2.5 — Idempotency: no double-posting
+After T2.2 (approve from draft), attempt to click the approve button again if it is still visible. Assert: jurnalAkuntansi contains exactly one entry for this refId (not two).
+
+T2.6 — JurnalOtomatisPage does not crash
+Navigate to Finance → Akuntansi → Jurnal Otomatis. Assert: page renders without console error. Assert: a row or card for jurnal_manual refType appears or is gracefully absent (not an uncaught exception).
+
+T2.7 — Compound debit journal (advanced)
+Create a journal with two Debit baris (5005 Rp 200.000 and 5003 Rp 150.000) and one Kredit baris (1001 Rp 350.000). Post directly. Assert: jurnalAkuntansi contains two new entries — one for each debit baris, both paired with kredit: '1001'.
+
+PATCH 3 — Add Account '2103' to COA Seed
+Exact Files Touched
+File	Change Type
+packages/shared/src/mock/db.ts	Insert one record into chartOfAccounts array after line 1390
+Smallest Safe Change
+Insertion location: After line 1390 (the coa-2102 entry), before the blank line that precedes coa-3001 (line 1392). This maintains numerical sort order in the 2xxx liability group.
+
+Record to insert:
+
+
+{ id: 'coa-2103', kode: '2103', nama: 'Hutang Dagang / Hutang Supplier', tipe: 'Kewajiban', level: 'Detail', saldoNormal: 'Kredit', isDefault: true },
+Field shape verification: Matches the ChartOfAccount type exactly — same fields and value formats as adjacent entries coa-2101 and coa-2102. No type changes required.
+
+Total change scope: 1 line inserted. Nothing else.
+
+Regression Risks
+Risk 1 — Zero regression to existing functionality
+Adding a new array record to chartOfAccounts does not alter any existing record. No code path that reads the array by index would be affected (all reads use .find() or .filter() by kode). Risk: none.
+
+Risk 2 — Record count increment in SistemInfoTab
+Admin Config → Info Sistem shows total array lengths. chartOfAccounts count increments from 36 to 37. This is correct and expected. Not a regression.
+
+Risk 3 — CoaPage renders the new entry
+The new account 2103 will appear in the COA list between 2102 and the 3xxx equity group. The CoaPage renders all chartOfAccounts entries — no hardcoded row count or filter would suppress it. Correct behavior.
+
+Risk 4 — Procurement journals become resolvable
+If any jurnalAkuntansi entries already reference debit: '2103' or kredit: '2103', BukuBesarPage will now show them when account 2103 is selected. This is the goal of the patch. Verify that existing procurement entries reference '2103' — if they reference '2001' (Hutang Usaha) instead, BukuBesar for 2103 will be empty. Both outcomes are correct behavior.
+
+Manual Tests After Patch
+T3.1 — Account visible in CoaPage
+Open Finance → Akuntansi → Chart of Accounts. Assert: row 2103 — Hutang Dagang / Hutang Supplier appears under the Kewajiban group.
+
+T3.2 — Account selectable in BukuBesarPage
+Open Finance → Akuntansi → Buku Besar. Open the account dropdown. Assert: 2103 Hutang Dagang / Hutang Supplier appears as an option. Select it. Assert: page loads without error.
+
+T3.3 — Confirm via localStorage
+Open DevTools → JSON.parse(localStorage.getItem('pesantren_os_db')).chartOfAccounts.find(a => a.kode === '2103'). Assert: object returned with id: 'coa-2103', nama: 'Hutang Dagang / Hutang Supplier', tipe: 'Kewajiban', saldoNormal: 'Kredit'.
+
+T3.4 — Total count check
+In the same DevTools call: JSON.parse(localStorage.getItem('pesantren_os_db')).chartOfAccounts.length. Assert: 37 (was 36).
+
+T3.5 — SistemInfoTab count updated
+Open Admin Config → Info Sistem. Assert: chartOfAccounts record count shows 37.
+
+PATCH SEQUENCING
+Execute in this order — each patch is independent but the sequence minimizes cognitive overhead:
+
+Order	Patch	Why First
+1st	PATCH 3 (COA 2103 seed)	Zero-risk data change, no dependencies, instantly verifiable
+2nd	PATCH 1 (PengeluaranTab)	Code change in one file, no type changes, straightforward to verify via BukuBesar
+3rd	PATCH 2 (JurnalManual)	Most complex — touches two code paths and one type file, test last
+Each patch can be committed separately. Patch 3 and Patch 1 carry no shared state. Patch 2 depends on the refType union change in types/index.ts being compiled before testing JurnalOtomatisPage rendering.
+
+
+
+expected outcome kalau semua urusan terkait loop yang dan COA ini beres apa ya? 
+
+Kalau money loops + COA beres, outcome-nya bukan “modul finance lebih rapi”.
+
+It’s much bigger.
+
+Ini berubah dari:
+
+ERP dengan transaksi uang
+
+jadi
+
+financial operating system
+
+beda kelas.
+
+Expected outcome (strategic)
+1. End-to-end money never disappears
+
+Tidak ada uang “hilang di antar proses”.
+
+Flow jadi:
+
+PPSB payment
+→ penerimaan
+→ ledger
+→ billing cycle
+→ wallet
+→ spending
+→ settlement
+→ revenue split
+→ accounting close
+
+Closed loop.
+
+Tidak ada orphan money.
+
+2. Every rupiah has lineage
+
+Ini besar.
+
+Setiap uang bisa ditelusuri:
+
+asal uang
+sedang di mana
+sudah berpindah ke mana
+siapa pemegangnya sekarang
+akhirnya masuk akun apa
+
+Money provenance.
+
+Kalau ada dispute:
+“uang anak saya ke mana?”
+
+jawabannya ada.
+
+3. Subledger ↔ GL reconcile
+
+Ini game changer.
+
+Semua operasional nyambung ke akuntansi.
+
+Tagihan = cocok
+Wallet = cocok
+Kantin = cocok
+Komisi = cocok
+Bank = cocok
+GL = cocok
+
+No shadow finance.
+
+4. Auto posting trusted
+
+Jurnal otomatis bukan kosmetik lagi.
+
+Dia trusted engine.
+
+Contoh:
+
+Ortu bayar SPP
+→ receivable clear
+→ cash/bank recognized
+→ revenue recognized
+
+No manual patching.
+
+5. Closing bisa dipercaya
+
+Neraca/LR bukan “demo report”.
+
+Tapi benar.
+
+That’s huge.
+
+6. Audit readiness
+
+Lo practically punya:
+
+audit trail
+traceability
+fund flow evidence
+segregation points
+reconciliation controls
+
+Ini investor-grade / auditor-grade territory.
+
+7. Multi-actor trust naik
+
+Ini underrated.
+
+Ortu:
+
+“uang saya masuk.”
+
+Bendahara:
+
+“saldo benar.”
+
+Unit usaha:
+
+“settlement jelas.”
+
+Mitra konsinyasi:
+
+“komisi jelas.”
+
+Pimpinan:
+
+“laporan bisa dipercaya.”
+
+Trust system.
+
+8. COA jadi engine, bukan hardcoded patchwork
+
+Kalau COA configurable nanti:
+
+system adapts to pesantren
+not pesantren adapting to system
+
+Huge difference.
+
+9. You unlock advanced things later
+
+Baru bisa:
+
+forecasting
+fund restrictions
+cash projection
+syariah fund segregation
+donor restricted funds
+true profitability per unit
+
+Semua bergantung loop + COA.
+
+10. Go-live risk turun brutal
+
+Sekarang banyak risk:
+
+silent leakage
+misposting
+double posting
+broken handoff
+untraceable funds
+
+kalau beres:
+containment.
+
+Kalau dijadikan maturity jump:
+Before
+recording system
+After
+controlled financial system
+
+beda level.
+
+Bahkan secara domain uang, outcome ideal akhirnya ada 5 guarantees:
+1 Money Completeness
+2 Money Traceability
+3 Money Control
+4 Money Accuracy
+5 Money Visibility
+
+Kalau lima ini ada,
+loop uang selesai.
+
+Dan concern lo tadi:
+
+“user tahu uangnya udah sampai mana belum?”
+
+itu masuk guarantee #5.
+
+Money visibility.
+
+Itu justru crown jewel.
+
+Kalau gue tulis KPI suksesnya:
+
+Success means:
+
+No money gets lost
+No money posts ambiguously
+No money moves invisibly
+
+Kalau itu tercapai—
+urusan uang di Pesantren OS fundamentally mature.
+
+Jujur?
+
+Kalau ini beres, ini salah satu moat produk lo.
+
+Bukan sekadar fitur ERP.
+
+Moat.
+
+
+
+

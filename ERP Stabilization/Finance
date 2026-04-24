@@ -1,0 +1,1412 @@
+ now have everything I need. Let me produce the full Finance domain inventory.
+
+FINANCE DOMAIN — MODULE INVENTORY
+SECTION A — Domain Inventory
+
+Finance
+├── Dashboard
+│   └── Dashboard Tab
+│
+├── Tagihan (Billing)
+│   ├── Daftar Tagihan
+│   ├── Jenis Tagihan
+│   ├── Beasiswa & Keringanan  ← [OLD — tagihan/BeasiswaPage.tsx]
+│   └── Aging Piutang
+│
+├── Pengeluaran (Expenses)
+│   └── Daftar Pengeluaran
+│
+├── Wallet
+│   ├── Daftar Wallet
+│   ├── Limit Transaksi
+│   └── Rekonsiliasi Harian
+│
+├── Kas Kecil
+│
+├── Piutang & Kewajiban
+│   ├── Piutang Non-Santri
+│   ├── Hutang Komisi Konsinyasi  ← [⚠ Commerce data, Finance page]
+│   └── Denda & Notifikasi
+│
+├── Beasiswa [NEW — separate beasiswa/ folder]
+│   ├── Program Beasiswa
+│   ├── Pengajuan Beasiswa
+│   └── Penerima Beasiswa
+│
+├── Donasi & Wakaf [OLD]
+│   ├── Program Wakaf
+│   ├── Pencatatan Donasi
+│   └── Penyaluran Donasi  ← [Placeholder — not implemented]
+│
+├── Donasi Terstruktur [NEW — parallel to old Wakaf]
+│   ├── Program Donasi
+│   ├── Donatur
+│   └── Transaksi Donasi
+│
+├── Akuntansi
+│   ├── Chart of Accounts (CoA)
+│   ├── Periode Akuntansi
+│   ├── Jurnal Otomatis
+│   ├── Jurnal Manual  [embeds NotaKreditPanel — Commerce bridge]
+│   ├── Buku Besar
+│   ├── Closing Period
+│   └── Audit Trail
+│
+├── Anggaran & Laporan
+│   ├── Anggaran Operasional
+│   ├── Anggaran Tahunan
+│   ├── Laba Rugi        [inside LaporanTab.tsx]
+│   ├── Anggaran & Realisasi  [inside LaporanTab.tsx]
+│   ├── Syariah          [inside LaporanTab.tsx]
+│   ├── Neraca
+│   ├── Arus Kas
+│   ├── Per Sumber Pendapatan
+│   ├── Budget vs Actual
+│   ├── Variance Analysis
+│   └── Cash Flow Forecast
+│
+├── Rekonsiliasi Bank
+│   ├── Upload Mutasi CSV
+│   ├── Matching Otomatis
+│   ├── Selisih & Penyesuaian
+│   └── Exception Handling
+│
+├── Jadwal Laporan
+│
+└── Pengaturan
+    └── Kategori & Anggaran
+Total: 13 modules, 43 submodules
+
+SECTION B — Module Inventory Table
+Domain	Module	Submodule	Purpose	Dependencies	Risk	Status
+Finance	Dashboard	Dashboard Tab	KPI aggregation: tagihan overdue, pendapatan, pengeluaran, saldo wallet	db.tagihan, db.pembayaran, db.wallet, db.pengeluaran, db.programWakaf	Med	Fragile
+Finance	Tagihan	Daftar Tagihan	List, filter, generate SPP bulk, catat pembayaran	db.tagihan, db.masterSantri, db.jenisTagihan, db.wallet	Low	Stable
+Finance	Tagihan	Jenis Tagihan	CRUD for billing type config	db.jenisTagihan	Low	Stable
+Finance	Tagihan	Beasiswa & Keringanan [OLD]	Legacy scholarship discount per santri	db.beasiswa (OLD type)	High	Fragile — superseded, still routed
+Finance	Tagihan	Aging Piutang	Overdue grouping by bucket (0-30, 31-60, 61-90, >90 days)	db.tagihan, db.masterSantri	Low	Stable
+Finance	Pengeluaran	Daftar Pengeluaran	Flat expense list with split-view detail	db.pengeluaran, db.kategoriPengeluaran	Med	Fragile — no approval workflow
+Finance	Wallet	Daftar Wallet	Santri wallet balances + mutation history	db.wallet, db.masterSantri, db.transaksiWallet	Low	Stable
+Finance	Wallet	Limit Transaksi	Configure per-santri daily wallet limits	db.limitWallet, db.masterSantri	Low	Stable
+Finance	Wallet	Rekonsiliasi Harian	Daily wallet balance reconciliation	db.wallet, db.transaksiWallet	Med	Unknown
+Finance	Kas Kecil	—	Petty cash replenishment + spending + balance validation	db.pengisianKasKecil, db.pengeluaranKasKecil	Low	Stable
+Finance	Piutang & Kewajiban	Piutang Non-Santri	Non-student receivables + aging + write-off	db.piutangNonSantri, db.pembayaranPiutang	Low	Stable
+Finance	Piutang & Kewajiban	Hutang Komisi Konsinyasi	Consignment commission liabilities	db.rekonsKomisiHarian, db.pembayaranKomisi, db.mitraKonsinyasi (Commerce)	High	Fragile — Commerce data in Finance page
+Finance	Piutang & Kewajiban	Denda & Notifikasi	Late payment fee rules + batch calculation + wallet notify	db.aturanDenda, db.dendaTagihan, db.aturanNotifikasiWallet, db.tagihan	Low	Stable
+Finance	Beasiswa [NEW]	Program Beasiswa	CRUD scholarship programs with quota + type	db.programBeasiswa	Low	Stable
+Finance	Beasiswa [NEW]	Pengajuan Beasiswa	Review/approve/reject scholarship applications	db.pengajuanBeasiswaFinance, db.programBeasiswa, db.masterSantri	Low	Stable
+Finance	Beasiswa [NEW]	Penerima Beasiswa	Active recipients + validity + deactivate	db.penerimaanBeasiswaFinance, db.programBeasiswa, db.masterSantri	Low	Stable
+Finance	Donasi & Wakaf [OLD]	Program Wakaf	Wakaf programs with progress bar + donor list	db.programWakaf, db.donasiWakaf	High	Fragile — parallel to new Donasi Terstruktur
+Finance	Donasi & Wakaf [OLD]	Pencatatan Donasi	Donation entry per wakaf program	db.donasiWakaf, db.programWakaf	High	Fragile — uses OLD schema
+Finance	Donasi & Wakaf [OLD]	Penyaluran Donasi	Fund disbursement to program	—	High	Broken — placeholder only
+Finance	Donasi Terstruktur [NEW]	Program Donasi	Structured donation programs (CRUD)	db.programDonasi	Med	Fragile — all 3 sub-sections render same component
+Finance	Donasi Terstruktur [NEW]	Donatur	Donor registry (individual + org)	db.donatur	Med	Fragile — same component issue
+Finance	Donasi Terstruktur [NEW]	Transaksi Donasi	Donation transactions + confirmation workflow	db.transaksiDonasi, db.donatur, db.programDonasi	Med	Fragile — same component issue
+Finance	Akuntansi	Chart of Accounts	36-account COA CRUD + inline name edit	db.chartOfAccounts	Low	Stable
+Finance	Akuntansi	Periode Akuntansi	Open/close accounting periods	db.periodeAkuntansi	Low	Stable
+Finance	Akuntansi	Jurnal Otomatis	View auto-generated journals from POS, produksi, waste, konsinyasi	db.jurnalAkuntansi	Low	Stable
+Finance	Akuntansi	Jurnal Manual	Double-entry manual journals + NotaKredit bridge from Commerce	db.jurnalManual, db.notaKredit, db.supplier, db.returSupplier	Med	Fragile — Commerce bridge embedded
+Finance	Akuntansi	Buku Besar	General ledger per account + period filter	db.jurnalAkuntansi, db.jurnalManual, db.chartOfAccounts, db.periodeAkuntansi	Low	Stable
+Finance	Akuntansi	Closing Period	Period-end checklist + close mutation	db.periodeAkuntansi	Med	Fragile — hardcoded checklist, no automated journal
+Finance	Akuntansi	Audit Trail	Mutation log for financial changes	db.auditLog	Med	Unknown — needs audit log source verification
+Finance	Laporan	Anggaran Operasional	Operational budget CRUD + status transitions + copy-prior-year	db.anggaranOperasional, db.posAnggaranOps	Low	Stable
+Finance	Laporan	Anggaran Tahunan	Annual budget input + finalize + 12-month distribution	db.anggaranTahunan	Low	Stable
+Finance	Laporan	Laba Rugi	P&L report with drill-down + cash/accrual toggle	db.jurnalAkuntansi, db.tagihan, db.pembayaran	Med	Fragile — accrual is estimasi, not real engine
+Finance	Laporan	Anggaran & Realisasi	Budget realization inside LaporanTab	db.anggaranBulanan, db.pengeluaran	Med	Fragile — same component as Laba Rugi
+Finance	Laporan	Syariah	Sharia filter + zakat estimation inside LaporanTab	calculated from Laba Rugi data	Med	Fragile — demo-level, no real sharia engine
+Finance	Laporan	Neraca	Balance sheet at a date: Assets vs Liabilities+Equity	db.jurnalAkuntansi, db.chartOfAccounts	Low	Stable
+Finance	Laporan	Arus Kas	Cash flow: Operasional, Investasi, Pendanaan	db.pembayaran, db.pengeluaran	Low	Stable
+Finance	Laporan	Per Sumber Pendapatan	Revenue by source: SPP/UP/Donasi/Commerce	db.tagihan, db.programWakaf; Commerce = stub	Med	Fragile — Commerce section is "Segera Hadir" stub
+Finance	Laporan	Budget vs Actual	Plan vs actual with over/under badge	db.anggaranTahunan, db.pengeluaran	Low	Stable
+Finance	Laporan	Variance Analysis	Top-3 variance cards + auto-narrative	db.anggaranTahunan, db.pengeluaran, db.jurnalAkuntansi	Low	Stable
+Finance	Laporan	Cash Flow Forecast	3-month projection based on 3-month average × 2% growth	db.pembayaran, db.pengeluaran	Med	Fragile — simulation/demo, labeled as such
+Finance	Rekonsiliasi Bank	Upload Mutasi CSV	CSV drag-drop + auto-detect BCA/BSI/Mandiri/BNI	db.mutasiBankDummy (mock data only)	Med	Fragile — simulation, no real bank connection
+Finance	Rekonsiliasi Bank	Matching Otomatis	Auto-match within ±Rp 1,000 tolerance	db.mutasiBankDummy, db.pembayaran	Med	Fragile — simulation
+Finance	Rekonsiliasi Bank	Selisih & Penyesuaian	Create adjustment journals for unmatched	db.jurnalAkuntansi, db.mutasiBankDummy	Med	Fragile — simulation
+Finance	Rekonsiliasi Bank	Exception Handling	Exception workflow: InReview → Resolved/Ignored	db.rekonException	Med	Fragile — simulation
+Finance	Jadwal Laporan	—	CRUD scheduled report delivery + simulate send + history	db.jadwalLaporan, db.logPengirimanLaporan	Low	Stable
+Finance	Pengaturan	Kategori & Anggaran	Expense category config + monthly budget	db.kategoriPengeluaran, db.anggaranBulanan	Med	Fragile — sub param ignored in router
+SECTION C — Possible Missing or Undefined Modules
+These are likely gaps I observed from the inventory — I am not proposing solutions, only flagging what appears absent.
+
+1. No financeStore exists.
+Every Finance page (45 files) mutates db directly. There is no Zustand store for Finance despite CLAUDE.md declaring financeStore as the owner of Tagihan, Pembayaran, WalletSantri, TransaksiWallet, JurnalAkuntansi. This is the most architecturally significant gap in the domain.
+
+2. No Cicilan (Installment) Schedule Module.
+db.tagihan records partial payments, but there is no module for defining or visualizing an installment schedule for UANG_PANGKAL. A santri on a 5-installment plan has no dedicated view.
+
+3. No Expense Approval Workflow (PATCH-03).
+PengeluaranTab.tsx is a flat list. There is no request → review → approve → reimburse chain. Confirmed gap in PATCH_LIST.md.
+
+4. No Staff/Teacher Wallet (PATCH-06).
+Wallet is exclusively for santri (db.wallet keyed to santri_id). No wallet entity exists for staf or guru.
+
+5. Penyaluran Donasi is declared but not built.
+The sidebar has the item. The router has the route. The component renders a <Placeholder />. It has been this way since Batch 1.
+
+6. Two parallel Donation systems with no consolidation.
+wakaf/ (old: db.programWakaf + db.donasiWakaf) and donasi (new: db.programDonasi + db.transaksiDonasi + db.donatur) coexist. The old system is still in the sidebar and still routed. No migration or deprecation path exists.
+
+7. Two parallel Beasiswa implementations.
+tagihan/BeasiswaPage.tsx using old Beasiswa type and beasiswa/ProgramBeasiswaPage.tsx using new ProgramBeasiswa type both exist and are both reachable through sidebar navigation.
+
+8. Closing Period has no subsequent period creation.
+After closing a period, no module creates the next period. The next period must exist already in db.periodeAkuntansi as seed data, otherwise the system has nothing to open.
+
+9. No General Ledger Trial Balance.
+CoA exists. Buku Besar exists. But there is no Trial Balance view (debit/credit totals per account for a period), which is a standard accounting control between Buku Besar and producing a Neraca.
+
+10. NotaKreditPanel is an orphan panel embedded in JurnalManualPage.
+It handles Commerce → Finance bridge for supplier return credit notes but has no dedicated route, no sidebar entry, and is only accessible by scrolling past the Jurnal Manual form. Users may not discover it.
+
+11. PengaturanTab.tsx is silently unreachable via sub-param.
+The sidebar declares sub: 'kategori' for Pengaturan. The router only matches on section === 'pengaturan' and ignores the sub param entirely — it always renders PengaturanTab. If sub-sections are ever added, the routing will silently ignore them.
+
+12. HutangKomisiKonsinyasiPage.tsx has no natural Finance ownership.
+It reads db.rekonsKomisiHarian, db.mitraKonsinyasi, db.pembayaranKomisi — all owned by Commerce. Its placement in the Finance domain and Finance sidebar is a store ownership boundary violation per Aturan #1.
+
+SECTION D — Initial Risk Heatmap
+
+╔══════════════════════════════════════════════════════════════════╗
+║                  FINANCE DOMAIN — RISK HEATMAP                  ║
+╠══════════════════════════════════════════════════════════════════╣
+║  🔴 HIGH RISK                                                    ║
+║  ─────────────────────────────────────────────────────────────  ║
+║  • No financeStore — direct db mutation in 45 files             ║
+║    No state management layer, no computed derived state,        ║
+║    no centralized validation before write.                      ║
+║                                                                  ║
+║  • Duplicate Beasiswa — 2 implementations, 2 data schemas       ║
+║    Old (tagihan/BeasiswaPage → db.beasiswa) still routed        ║
+║    New (beasiswa/* → db.programBeasiswa) also routed            ║
+║    Two sources of truth for the same business domain.           ║
+║                                                                  ║
+║  • Duplicate Donation — Wakaf (old) + Donasi Terstruktur (new)  ║
+║    Different arrays, different types, same sidebar.             ║
+║    Old Penyaluran Donasi is a declared but empty placeholder.   ║
+║                                                                  ║
+║  • Domain boundary violation — HutangKomisiKonsinyasiPage       ║
+║    Commerce data managed from Finance sidebar.                  ║
+╠══════════════════════════════════════════════════════════════════╣
+║  🟡 MEDIUM RISK                                                  ║
+║  ─────────────────────────────────────────────────────────────  ║
+║  • LaporanTab.tsx handles 3 distinct reports via internal prop   ║
+║    (Laba Rugi / Anggaran & Realisasi / Syariah) — a single     ║
+║    component with branching logic, no separation.               ║
+║                                                                  ║
+║  • ClosingPeriodPage has hardcoded checklist                     ║
+║    No automated next-period creation. No carryforward journal.  ║
+║                                                                  ║
+║  • SumberPendapatanPage — Commerce revenue is a stub            ║
+║    Reports look complete but one revenue source is fictional.   ║
+║                                                                  ║
+║  • All Rekonsiliasi Bank modules are simulation only            ║
+║    No real bank connection. Data is db.mutasiBankDummy.         ║
+║                                                                  ║
+║  • Cash Flow Forecast is estimasi, labeled demo                 ║
+║                                                                  ║
+║  • PengaturanTab router silently ignores sub param              ║
+║                                                                  ║
+║  • JurnalManualPage embeds Commerce bridge (NotaKreditPanel)    ║
+║    Cross-domain concern inside an accounting page.             ║
+╠══════════════════════════════════════════════════════════════════╣
+║  🟢 LOW RISK                                                     ║
+║  ─────────────────────────────────────────────────────────────  ║
+║  • Tagihan workflow (Daftar / Jenis / Aging Piutang)            ║
+║  • Wallet Santri (Daftar / Limit)                               ║
+║  • Kas Kecil                                                     ║
+║  • Piutang Non-Santri                                            ║
+║  • Denda & Notifikasi                                            ║
+║  • Beasiswa NEW (Program / Pengajuan / Penerima)                ║
+║  • Chart of Accounts                                             ║
+║  • Periode Akuntansi                                             ║
+║  • Jurnal Otomatis                                               ║
+║  • Buku Besar                                                    ║
+║  • Neraca                                                        ║
+║  • Arus Kas                                                      ║
+║  • Budget vs Actual / Variance Analysis                         ║
+║  • Anggaran Operasional / Tahunan                               ║
+║  • Jadwal Laporan                                               ║
+╚══════════════════════════════════════════════════════════════════╝
+Three questions to confirm before we move to other domains:
+
+Duplicate systems — the old tagihan/BeasiswaPage.tsx and wakaf/ modules were clearly not removed after their replacements were built. Do you consider these intentional (maintained in parallel) or should they be flagged as deprecated-but-not-removed?
+
+financeStore — CLAUDE.md declares it as the store owner for Finance, but no such file exists. Is this a known deliberate decision (pages read db directly by design) or an acknowledged gap?
+
+HutangKomisiKonsinyasiPage — should I treat this as a Finance submodule for inventory purposes, or classify it under Commerce with a Finance UI pointer?
+
+Once you confirm, I can run the same inventory scan for the next domain (Commerce, Akademik, or whichever you want next).
+
+
+
+Answers:
+
+1. Treat old Beasiswa and old Wakaf modules as deprecated-but-not-removed.
+   Flag them as duplicate systems and architectural risk, not intentional long-term parallel systems.
+
+2. Treat missing financeStore as an acknowledged architectural gap, not deliberate design.
+
+3. Treat HutangKomisiKonsinyasi as Commerce-owned with Finance dependency, not a native Finance-owned submodule.
+
+Revise the inventory baseline using those assumptions.
+Stay in Phase 1 inventory mode only.
+Show less
+Revising the inventory baseline now. All four sections updated with the three assumptions applied consistently throughout.
+
+FINANCE DOMAIN — MODULE INVENTORY (Revised Baseline)
+Revision applied: 2026-04-24. Three baseline assumptions locked.
+
+BASELINE ASSUMPTIONS (LOCKED)
+#	Assumption	Treatment in this inventory
+A1	tagihan/BeasiswaPage.tsx and wakaf/ modules	Deprecated-but-not-removed. Flagged as architectural risk. Not counted as active modules.
+A2	Missing financeStore	Acknowledged architectural gap. Every Finance submodule inherits this risk. Not treated as deliberate design.
+A3	HutangKomisiKonsinyasiPage.tsx	Commerce-owned submodule with Finance UI dependency. Removed from Finance module tree. Appears in Commerce inventory when that domain is scoped.
+SECTION A — Domain Inventory (Revised)
+
+Finance
+│
+├── [ARCH GAP] No financeStore — all submodules below read/write db directly
+│
+├── Dashboard
+│   └── Dashboard Tab
+│
+├── Tagihan (Billing)
+│   ├── Daftar Tagihan
+│   ├── Jenis Tagihan
+│   ├── Aging Piutang
+│   └── [DEPRECATED] Beasiswa & Keringanan  ← tagihan/BeasiswaPage.tsx
+│       (superseded by Beasiswa module below — not removed)
+│
+├── Pengeluaran (Expenses)
+│   └── Daftar Pengeluaran
+│
+├── Wallet
+│   ├── Daftar Wallet
+│   ├── Limit Transaksi
+│   └── Rekonsiliasi Harian
+│
+├── Kas Kecil
+│
+├── Piutang & Kewajiban
+│   ├── Piutang Non-Santri
+│   ├── Denda & Notifikasi
+│   └── [MISPLACED] Hutang Komisi Konsinyasi
+│       (Commerce-owned, Finance UI pointer — see Commerce inventory)
+│
+├── Beasiswa [ACTIVE]
+│   ├── Program Beasiswa
+│   ├── Pengajuan Beasiswa
+│   └── Penerima Beasiswa
+│
+├── [DEPRECATED] Donasi & Wakaf
+│   ├── Program Wakaf         ← wakaf/WakafTab.tsx, db.programWakaf
+│   ├── Pencatatan Donasi     ← wakaf/DaftarDonasiPage.tsx, db.donasiWakaf
+│   └── Penyaluran Donasi     ← Placeholder only, never built
+│   (superseded by Donasi Terstruktur below — not removed)
+│
+├── Donasi Terstruktur [ACTIVE]
+│   ├── Program Donasi
+│   ├── Donatur
+│   └── Transaksi Donasi
+│
+├── Akuntansi
+│   ├── Chart of Accounts (CoA)
+│   ├── Periode Akuntansi
+│   ├── Jurnal Otomatis
+│   ├── Jurnal Manual
+│   │   └── [EMBEDDED] NotaKreditPanel — Commerce→Finance bridge
+│   ├── Buku Besar
+│   ├── Closing Period
+│   └── Audit Trail
+│
+├── Anggaran & Laporan
+│   ├── Anggaran Operasional
+│   ├── Anggaran Tahunan
+│   ├── Laba Rugi          [rendered inside LaporanTab.tsx]
+│   ├── Anggaran & Realisasi  [rendered inside LaporanTab.tsx]
+│   ├── Syariah            [rendered inside LaporanTab.tsx]
+│   ├── Neraca
+│   ├── Arus Kas
+│   ├── Per Sumber Pendapatan  [Commerce revenue = stub]
+│   ├── Budget vs Actual
+│   ├── Variance Analysis
+│   └── Cash Flow Forecast     [simulation/demo]
+│
+├── Rekonsiliasi Bank          [simulation — no real bank connection]
+│   ├── Upload Mutasi CSV
+│   ├── Matching Otomatis
+│   ├── Selisih & Penyesuaian
+│   └── Exception Handling
+│
+├── Jadwal Laporan
+│
+└── Pengaturan
+    └── Kategori & Anggaran    [sub param silently ignored by router]
+Active module count: 12 modules, 37 active submodules
+Deprecated (not removed): 2 modules, 7 submodules
+Misplaced (Commerce-owned): 1 submodule with Finance UI pointer
+
+SECTION B — Module Inventory Table (Revised)
+Domain-wide inherited risk: No financeStore exists. All rows below carry this as a baseline architectural gap. Risk ratings assume this gap is present on every submodule.
+
+ACTIVE SUBMODULES
+Domain	Module	Submodule	Purpose	Key Data Dependencies	Risk	Status
+Finance	Dashboard	Dashboard Tab	KPI aggregation across billing, expenses, wallet, donations	db.tagihan db.pembayaran db.wallet db.pengeluaran db.programWakaf	Med	Fragile
+Finance	Tagihan	Daftar Tagihan	List, filter, bulk SPP generate, record payment	db.tagihan db.masterSantri db.jenisTagihan db.wallet	Low	Stable
+Finance	Tagihan	Jenis Tagihan	Config CRUD for billing types	db.jenisTagihan	Low	Stable
+Finance	Tagihan	Aging Piutang	Overdue bucketing 0–30 / 31–60 / 61–90 / >90 days	db.tagihan db.masterSantri	Low	Stable
+Finance	Pengeluaran	Daftar Pengeluaran	Flat expense list with split-view detail	db.pengeluaran db.kategoriPengeluaran	Med	Fragile — no approval chain
+Finance	Wallet	Daftar Wallet	Santri wallet balances and mutation history	db.wallet db.masterSantri db.transaksiWallet	Low	Stable
+Finance	Wallet	Limit Transaksi	Per-santri daily wallet limit configuration	db.limitWallet db.masterSantri	Low	Stable
+Finance	Wallet	Rekonsiliasi Harian	Daily wallet balance reconciliation	db.wallet db.transaksiWallet	Med	Unknown
+Finance	Kas Kecil	—	Petty cash replenishment + spending + balance validation	db.pengisianKasKecil db.pengeluaranKasKecil	Low	Stable
+Finance	Piutang & Kewajiban	Piutang Non-Santri	Non-student receivables, aging, write-off workflow	db.piutangNonSantri db.pembayaranPiutang	Low	Stable
+Finance	Piutang & Kewajiban	Denda & Notifikasi	Late fee rules, batch calculation, wallet notification	db.aturanDenda db.dendaTagihan db.aturanNotifikasiWallet db.tagihan	Low	Stable
+Finance	Beasiswa	Program Beasiswa	Scholarship program CRUD with quota and type	db.programBeasiswa	Low	Stable
+Finance	Beasiswa	Pengajuan Beasiswa	Review, approve, reject scholarship applications	db.pengajuanBeasiswaFinance db.programBeasiswa db.masterSantri	Low	Stable
+Finance	Beasiswa	Penerima Beasiswa	Active recipients, validity management, deactivate	db.penerimaanBeasiswaFinance db.programBeasiswa db.masterSantri	Low	Stable
+Finance	Donasi Terstruktur	Program Donasi	Structured donation program CRUD	db.programDonasi	Med	Fragile — all 3 sub-sections render same component
+Finance	Donasi Terstruktur	Donatur	Donor registry, individual and organization	db.donatur	Med	Fragile — same component issue
+Finance	Donasi Terstruktur	Transaksi Donasi	Donation transactions and confirmation workflow	db.transaksiDonasi db.donatur db.programDonasi	Med	Fragile — same component issue
+Finance	Akuntansi	Chart of Accounts	36-account COA CRUD with inline name edit	db.chartOfAccounts	Low	Stable
+Finance	Akuntansi	Periode Akuntansi	Open and close accounting periods	db.periodeAkuntansi	Low	Stable
+Finance	Akuntansi	Jurnal Otomatis	View auto-generated journals from POS, produksi, waste, konsinyasi	db.jurnalAkuntansi	Low	Stable
+Finance	Akuntansi	Jurnal Manual	Double-entry manual journal entry — embeds NotaKreditPanel	db.jurnalManual db.notaKredit db.supplier db.returSupplier	Med	Fragile — Commerce bridge embedded without isolation
+Finance	Akuntansi	Buku Besar	General ledger per account and period	db.jurnalAkuntansi db.jurnalManual db.chartOfAccounts db.periodeAkuntansi	Low	Stable
+Finance	Akuntansi	Closing Period	Period-end checklist and close mutation	db.periodeAkuntansi	Med	Fragile — hardcoded checklist, no automated journal, no next-period creation
+Finance	Akuntansi	Audit Trail	Mutation log for financial changes	db.auditLog	Med	Unknown — audit log source unverified
+Finance	Anggaran & Laporan	Anggaran Operasional	Operational budget CRUD with status transitions and prior-year copy	db.anggaranOperasional db.posAnggaranOps	Low	Stable
+Finance	Anggaran & Laporan	Anggaran Tahunan	Annual budget input, finalize, 12-month distribution	db.anggaranTahunan	Low	Stable
+Finance	Anggaran & Laporan	Laba Rugi	P&L with drill-down and cash/accrual toggle	db.jurnalAkuntansi db.tagihan db.pembayaran	Med	Fragile — accrual is estimation not real engine
+Finance	Anggaran & Laporan	Anggaran & Realisasi	Budget realization view inside LaporanTab	db.anggaranBulanan db.pengeluaran	Med	Fragile — shares component with Laba Rugi
+Finance	Anggaran & Laporan	Syariah	Sharia filter and zakat estimation inside LaporanTab	derived from Laba Rugi data	Med	Fragile — demo-level, no sharia accounting engine
+Finance	Anggaran & Laporan	Neraca	Balance sheet at a date: Assets vs Liabilities and Equity	db.jurnalAkuntansi db.chartOfAccounts	Low	Stable
+Finance	Anggaran & Laporan	Arus Kas	Cash flow: Operasional, Investasi, Pendanaan	db.pembayaran db.pengeluaran	Low	Stable
+Finance	Anggaran & Laporan	Per Sumber Pendapatan	Revenue by source — SPP, Uang Pangkal, Donasi, Commerce	db.tagihan db.programWakaf; Commerce section = stub	Med	Fragile — one of four revenue sources is a placeholder
+Finance	Anggaran & Laporan	Budget vs Actual	Plan vs actual with over/under badge	db.anggaranTahunan db.pengeluaran	Low	Stable
+Finance	Anggaran & Laporan	Variance Analysis	Top-3 variance cards with auto-generated narrative	db.anggaranTahunan db.pengeluaran db.jurnalAkuntansi	Low	Stable
+Finance	Anggaran & Laporan	Cash Flow Forecast	3-month projection: 3-month average × 2% growth	db.pembayaran db.pengeluaran	Med	Fragile — simulation labeled as demo
+Finance	Rekonsiliasi Bank	Upload Mutasi CSV	CSV drag-drop, auto-detect BCA/BSI/Mandiri/BNI	db.mutasiBankDummy	Med	Fragile — simulation, no real bank feed
+Finance	Rekonsiliasi Bank	Matching Otomatis	Auto-match within ±Rp 1,000 tolerance	db.mutasiBankDummy db.pembayaran	Med	Fragile — simulation
+Finance	Rekonsiliasi Bank	Selisih & Penyesuaian	Adjustment journals for unmatched entries	db.jurnalAkuntansi db.mutasiBankDummy	Med	Fragile — simulation
+Finance	Rekonsiliasi Bank	Exception Handling	Exception workflow: InReview → Resolved or Ignored	db.rekonException	Med	Fragile — simulation
+Finance	Jadwal Laporan	—	Scheduled report delivery CRUD, simulate send, history	db.jadwalLaporan db.logPengirimanLaporan	Low	Stable
+Finance	Pengaturan	Kategori & Anggaran	Expense category config and monthly budget	db.kategoriPengeluaran db.anggaranBulanan	Med	Fragile — router ignores sub param silently
+DEPRECATED SUBMODULES (not removed — still routed and visible in sidebar)
+Domain	Module	Submodule	File	Superseded By	Risk	Status
+Finance	Tagihan	Beasiswa & Keringanan	tagihan/BeasiswaPage.tsx	beasiswa/ProgramBeasiswaPage.tsx	High	Deprecated — uses old Beasiswa type, db.beasiswa array, still sidebar-accessible
+Finance	Donasi & Wakaf	Program Wakaf	tabs/WakafTab.tsx	DonasiPage.tsx / DonasiPageParts.tsx	High	Deprecated — uses db.programWakaf, parallel schema
+Finance	Donasi & Wakaf	Pencatatan Donasi	wakaf/DaftarDonasiPage.tsx	DonasiPage.tsx Transaksi section	High	Deprecated — uses db.donasiWakaf, parallel schema
+Finance	Donasi & Wakaf	Penyaluran Donasi	FinancePage.tsx → <Placeholder />	—	High	Broken — declared in sidebar and router, renders empty placeholder, never built
+MISPLACED SUBMODULE (Commerce-owned, Finance UI pointer)
+True Domain	Module	Submodule	File	Finance Role	Risk	Status
+Commerce	Konsinyasi	Hutang Komisi Konsinyasi	finance/HutangKomisiKonsinyasiPage.tsx	UI entry point only — reads db.rekonsKomisiHarian, db.mitraKonsinyasi, db.pembayaranKomisi — all Commerce-owned arrays	High	Fragile — domain boundary violation per Aturan #1; appears in Finance sidebar under "Piutang & Kewajiban"
+SECTION C — Possible Missing or Undefined Modules (Revised)
+Findings only. No solutions proposed.
+
+1. No financeStore — acknowledged gap affecting entire domain.
+45 files across Finance read and write db directly. No centralized state layer, no derived/computed state, no domain-level validation before commit. Every submodule carries this gap individually.
+
+2. No installment schedule module for Uang Pangkal.
+db.tagihan records partial payments but there is no module to define, display, or track an installment plan. A santri paying Uang Pangkal across 5 months has no schedule view, no due-date per installment, and no completion signal.
+
+3. No expense approval workflow.
+PengeluaranTab.tsx is a flat list. No request → review → approve → reimburse chain exists. Confirmed as PATCH-03 in project backlog. Currently any expense can be recorded directly with no authorization gate.
+
+4. No wallet for staf or guru.
+db.wallet is keyed to santri_id. No wallet entity exists for staf or guru. Confirmed as PATCH-06 in project backlog.
+
+5. Penyaluran Donasi is declared and never built.
+Present in sidebar, present in router, renders <Placeholder />. It has existed as a shell since Donasi & Wakaf was first built. It has no component, no data schema, no defined purpose. It is not part of the deprecated system — it was never built in either the old or new donation system.
+
+6. No Trial Balance.
+CoA, Buku Besar, Neraca, and Laba Rugi all exist. Trial Balance — the standard pre-report control that verifies debits equal credits across all accounts for a period — has no module. Its absence means there is no automated integrity check between Buku Besar and financial statements.
+
+7. No next-period creation after Closing Period.
+ClosingPeriodPage.tsx closes the current period. It does not create the subsequent period. The next period must pre-exist in db.periodeAkuntansi as seed data. If seed data is exhausted, the system has no open period to post to.
+
+8. NotaKreditPanel has no discoverable entry point.
+The Commerce → Finance credit note bridge is embedded inside the Jurnal Manual page. It has no sidebar entry, no dedicated route, and no user-facing label. Users who need to process a credit note from a supplier return must know to look inside Jurnal Manual.
+
+9. PengaturanTab.tsx sub-routing is silently broken.
+The sidebar declares a sub-item (sub: 'kategori') under Pengaturan. The router matches on section === 'pengaturan' and renders PengaturanTab regardless of sub. Adding future sub-sections to Pengaturan will silently route to the same page without error.
+
+10. Two deprecated donation arrays remain live in db.ts.
+db.programWakaf, db.donasiWakaf, and db.beasiswa are still present in the mock database and still included in persistDb() and loadDb(). They are not orphaned at the data layer — only at the UI layer. This creates a risk that Dashboard or reporting queries may aggregate from both old and new arrays simultaneously.
+
+SECTION D — Initial Risk Heatmap (Revised)
+
+╔══════════════════════════════════════════════════════════════════════╗
+║             FINANCE DOMAIN — RISK HEATMAP (Revised Baseline)        ║
+╠══════════════════════════════════════════════════════════════════════╣
+║  🔴 HIGH RISK — Structural                                           ║
+║  ──────────────────────────────────────────────────────────────────║
+║  • No financeStore [A2]                                              ║
+║    45 files mutate db directly. No state management, no domain-     ║
+║    level validation. Every submodule inherits this gap.             ║
+║                                                                      ║
+║  • Deprecated Beasiswa still routed and sidebar-visible [A1]         ║
+║    Old type (Beasiswa), new type (ProgramBeasiswa) coexist.         ║
+║    Two schemas. One sidebar entry for old, one for new.             ║
+║                                                                      ║
+║  • Deprecated Donasi & Wakaf still routed and sidebar-visible [A1]  ║
+║    Old arrays (db.programWakaf, db.donasiWakaf) still in            ║
+║    persistDb/loadDb. May be aggregated by Dashboard or reports.     ║
+║    Penyaluran Donasi is a named placeholder that was never built     ║
+║    in either the old or the new system.                             ║
+║                                                                      ║
+║  • HutangKomisiKonsinyasi: domain boundary violation [A3]           ║
+║    Commerce data (rekonsKomisiHarian, mitraKonsinyasi,              ║
+║    pembayaranKomisi) managed from Finance sidebar.                  ║
+╠══════════════════════════════════════════════════════════════════════╣
+║  🟡 MEDIUM RISK — Architectural                                      ║
+║  ──────────────────────────────────────────────────────────────────║
+║  • LaporanTab.tsx handles 3 distinct reports via internal prop       ║
+║    (Laba Rugi / Anggaran & Realisasi / Syariah).                   ║
+║    Single component with branched rendering, no separation.         ║
+║                                                                      ║
+║  • DonasiPage.tsx handles 3 sub-sections (program / donatur /       ║
+║    transaksi) as a single component. Sub-param routing exists        ║
+║    in the sidebar but all three sections share one component.        ║
+║                                                                      ║
+║  • ClosingPeriodPage: simplified and hardcoded                       ║
+║    Checklist is static code, not configurable. No automated          ║
+║    next-period creation. No carryforward journal.                   ║
+║                                                                      ║
+║  • NotaKreditPanel: undiscoverable Commerce→Finance bridge           ║
+║    Embedded in Jurnal Manual with no standalone entry point.        ║
+║                                                                      ║
+║  • PengaturanTab: sub param silently ignored by router               ║
+║                                                                      ║
+║  • All Rekonsiliasi Bank modules: simulation only                    ║
+║    db.mutasiBankDummy, no real bank feed.                           ║
+║                                                                      ║
+║  • SumberPendapatanPage: Commerce revenue is a stub                  ║
+║    Report appears complete but one of four revenue lines             ║
+║    renders a "Segera Hadir" notice.                                 ║
+║                                                                      ║
+║  • Cash Flow Forecast: labeled as simulation/demo                    ║
+║  • Audit Trail: source verification pending                          ║
+║  • Wallet Rekonsiliasi Harian: behavior unverified                   ║
+╠══════════════════════════════════════════════════════════════════════╣
+║  🟢 LOW RISK — Stable Core                                           ║
+║  ──────────────────────────────────────────────────────────────────║
+║  • Tagihan: Daftar, Jenis, Aging Piutang                            ║
+║  • Beasiswa (NEW): Program, Pengajuan, Penerima                     ║
+║  • Wallet: Daftar, Limit Transaksi                                  ║
+║  • Kas Kecil                                                         ║
+║  • Piutang Non-Santri                                               ║
+║  • Denda & Notifikasi                                               ║
+║  • Akuntansi: CoA, Periode, Jurnal Otomatis, Buku Besar            ║
+║  • Laporan: Neraca, Arus Kas, Budget vs Actual, Variance Analysis   ║
+║  • Anggaran: Operasional, Tahunan                                   ║
+║  • Jadwal Laporan                                                   ║
+╚══════════════════════════════════════════════════════════════════════╝
+
+SUMMARY COUNTS
+──────────────────────────────────────
+Active submodules        : 37
+Deprecated (not removed) :  7  ← still routed, still in sidebar
+Misplaced (wrong domain) :  1  ← Commerce-owned
+Never built (placeholder):  1  ← Penyaluran Donasi
+
+🔴 High Risk submodules  :  5
+🟡 Medium Risk           : 16
+🟢 Low Risk / Stable     : 20
+Unknown                  :  2  (Audit Trail, Rekonsiliasi Harian)
+──────────────────────────────────────
+Baseline locked for Finance domain.
+
+Ready for the next domain whenever you are. Recommended order given cross-domain dependencies observed: Commerce next (it owns HutangKomisiKonsinyasi and the NotaKreditPanel bridge, so its inventory will close open references left in this Finance map).
+
+
+
+
+
+Now compress this Finance inventory into a stabilization baseline summary.
+
+FINANCE DOMAIN — STABILIZATION BASELINE SUMMARY
+1. Top 5 Highest-Risk Issues
+Ranked by ERP impact, not UI severity.
+
+RISK-01 — No financeStore: Finance has no write gate
+
+Every financial mutation in the system — recording a payment, posting a journal, adjusting a wallet balance — happens as a direct db write from an individual component. There is no centralized validation layer, no pre-write business rule enforcement, and no domain-level atomicity. In ERP terms, the Finance domain has no ledger controller. Every other risk below is made worse by this one.
+
+RISK-02 — Multi-array payment recording with no atomic wrapper
+
+Recording a single payment requires coordinated writes across db.tagihan (status update), db.pembayaran (new record), db.wallet (balance deduction if wallet method), and db.jurnalAkuntansi (auto-journal). These are four separate direct mutations with no rollback mechanism. A partial failure at any write leaves the ledger in an inconsistent state: a payment that is recorded as received but not journaled, or a wallet that is debited but the tagihan still shows unpaid. This is a financial integrity risk, not a UI bug.
+
+RISK-03 — Deprecated arrays still live in persistDb and loadDb
+
+db.beasiswa, db.programWakaf, and db.donasiWakaf are deprecated at the UI layer but still active at the data layer — serialized on every save, restored on every load. Dashboard KPI aggregations and reporting queries have no guarantee they are not pulling from both old and new arrays simultaneously. If they are, revenue and scholarship figures are silently inflated. This is a reporting integrity risk with no visible signal to the user.
+
+RISK-04 — ClosingPeriodPage closes a period but does not close the books
+
+The current implementation sets periodeAkuntansi.status = 'Tutup' behind a static checklist. No closing journal is posted, no revenue and expense accounts are zeroed into retained equity, and no subsequent period is created. After closing, JurnalManualPage and JurnalOtomatisPage both search db.periodeAkuntansi for an open period. If no open period exists, posting behavior is undefined. In accounting terms, the system can be closed into a state where no further legitimate entries can be made.
+
+RISK-05 — HutangKomisiKonsinyasi bypasses Commerce domain rules
+
+A Finance page directly reads and mutates db.rekonsKomisiHarian, db.pembayaranKomisi, and db.mitraKonsinyasi — arrays that are Commerce-owned. If Commerce ever introduces store-level business rules (e.g., a commission cannot be paid before reconciliation is approved), this Finance page will permanently bypass them because it has no dependency on the Commerce store. The boundary violation is silent and structural, not just organizational.
+
+2. Top 5 Fragile Dependency Chains
+Chains where a single failure propagates across multiple modules.
+
+CHAIN-01 — Payment → Ledger → All Reports
+
+
+CatatPembayaranModal
+  → db.tagihan (status: PAID/PARTIAL)
+  → db.pembayaran (new record)
+  → db.wallet (balance deducted — wallet method only)
+  → db.jurnalAkuntansi (auto-journal debit/kredit)
+      → BukuBesarPage
+      → LaporanTab (Laba Rugi)
+      → NeracaPage
+      → ArusKasPage
+      → SumberPendapatanPage
+      → BudgetVsActualPage
+      → VarianceAnalysisPage
+Every financial report in the domain is downstream of this single write chain. A silent failure at any step corrupts every report simultaneously with no error surfaced to the user.
+
+CHAIN-02 — Commerce Auto-Journal → Finance Ledger
+
+
+transaksiPOS / batchProduksi / wasteLog (Commerce)
+  → commerceStoreProduksi auto-journal logic
+  → db.jurnalAkuntansi (writes directly)
+      → JurnalOtomatisPage (Finance reads)
+      → BukuBesarPage
+      → NeracaPage / LaporanTab
+Finance has no validation that journals written by Commerce reference valid COA account codes, fall within an open accounting period, or conform to double-entry balance rules. Commerce writes; Finance inherits whatever Commerce produces.
+
+CHAIN-03 — Beasiswa Approval → Tagihan Reduction
+
+
+PengajuanBeasiswaPage (approve)
+  → db.penerimaanBeasiswaFinance (new record)
+  → db.tagihan (reduction — path unclear)
+The link between beasiswa approval and actual tagihan reduction is not verifiable from the inventory alone. If approval does not automatically reduce the tagihan, an approved beasiswa recipient continues to appear as a debtor in AgingPiutangPage and DaftarTagihan. The chain has an unverified junction.
+
+CHAIN-04 — Bank Reconciliation → Adjustment Journal
+
+
+UploadMutasiPage (db.mutasiBankDummy)
+  → MatchingPage (match to db.pembayaran)
+  → SelisihPage
+  → db.jurnalAkuntansi (adjustment entry)
+      → BukuBesarPage
+      → NeracaPage
+The entire chain operates on db.mutasiBankDummy. Adjustment journals written by this chain reference account codes derived from simulated matches, not verified bank transactions. These journals enter the same ledger as real financial entries with no simulation flag to distinguish them.
+
+CHAIN-05 — Period Close → Open Period Dependency
+
+
+ClosingPeriodPage (sets status = 'Tutup')
+  → db.periodeAkuntansi (no next period created)
+      → JurnalManualPage (.find(p => status === 'Buka'))
+      → JurnalOtomatisPage (same query)
+      → BukuBesarPage (period filter depends on open period)
+If all seed periods are closed, three submodules fail silently or behave unpredictably. No module in the chain creates a recovery path.
+
+3. Recommended Phase 2 Audit Target
+Daftar Tagihan — specifically the CatatPembayaranModal payment recording flow.
+
+4. Why This Before All Others
+CatatPembayaranModal is the root node of the Finance ledger.
+
+Every financial report in this domain — Laba Rugi, Neraca, Arus Kas, Buku Besar, Budget vs Actual, Variance Analysis, Aging Piutang, Per Sumber Pendapatan — derives its figures from what gets written during payment recording. If the data written here is incomplete, inconsistent, or partially committed, every report downstream produces wrong numbers. The system will appear to function correctly at the UI level while carrying corrupted financial state.
+
+The specific audit concern is not feature completeness. It is whether the four writes — tagihan status, pembayaran record, wallet deduction, auto-journal — succeed or fail as a coordinated unit. Right now they do not. There is no mechanism to detect a partial write, no mechanism to reverse one, and no mechanism to alert the user that the ledger is in an inconsistent state after one occurs.
+
+Three conditions make this the correct starting point:
+
+Highest transaction volume. SPP is generated monthly for every active santri. Every payment flows through this modal. A structural defect here repeats at scale with every billing cycle.
+
+Widest downstream blast radius. CHAIN-01 shows that every major Finance report is downstream of this single write sequence. Auditing any report for accuracy is meaningless until the correctness of this write chain is established first.
+
+All other high-risk issues are either structural (RISK-01, the financeStore gap) or lower-frequency (period closing, bank reconciliation, consignment payments). The financeStore gap is real but it is a cross-cutting concern that will require a separate stabilization decision. Auditing payment recording first gives you a precise picture of what that structural gap is actually costing you in production — specifically, how many ways a multi-step financial transaction can partially fail — before deciding how to address the root cause.
+
+
+
+I have everything I need. Producing the flow map now.
+
+PHASE 2 — SANTRI BILLING PAYMENT FLOW MAP
+Scope: CatatPembayaranModal only. Read from source code. No assumptions.
+
+SECTION A — End-to-End Flow Map
+STEP 0 — Entry Point
+Trigger: User clicks "Catat Pembayaran" button inside TagihanTab.tsx, passing tagihanId as prop to CatatPembayaranModal.
+
+Inputs on modal open (read-only, at mount time):
+
+db.tagihan.find(t => t.id === tagihanId) — loaded once, non-null asserted with !
+db.masterSantri.find(s => s.id === tagihan.santri_id) — santri display info
+db.wallet.find(w => w.santri_id === tagihan.santri_id) — wallet, may be undefined
+sisa = tagihan.nominal − tagihan.nominal_dibayar — computed once at mount, stored as component state
+Writes: None.
+Dependencies touched: db.tagihan, db.masterSantri, db.wallet
+
+STEP 1 — User Fills Form
+Trigger: User selects metode, inputs nominal, inputs tanggal (defaults to today), optionally adds keterangan.
+
+Validation (client-side, in handleSimpan):
+
+nominal > 0 — enforced
+If metode = Wallet: wallet must exist AND walletSantri.saldo >= nominal — enforced
+Inputs:
+
+nominal (number, user input, default = sisa)
+metode (Tunai / Transfer / Wallet / QRIS / VA)
+tanggal (date string, user input)
+keterangan (optional string)
+bankKode (if VA: BSI / BCA / Mandiri / BNI)
+Writes: None.
+Dependencies touched: None.
+
+STEP 2A — Non-VA Path: Direct Commit
+Trigger: User clicks "Simpan" with any metode except VA.
+
+handleSimpan() → commitPembayaran(nominal, metode)
+
+commitPembayaran performs four sequential in-memory writes, followed by one persistDb() call.
+
+Write 1 — db.tagihan mutation
+
+
+bayar = Math.min(nominal_input, sisa_at_mount)
+
+db.tagihan[idx].nominal_dibayar += bayar
+if nominal_dibayar >= nominal → status = 'PAID', cap nominal_dibayar at nominal
+else                          → status = 'PARTIAL'
+Inputs used: tagihanId, bayar, sisa (from mount-time snapshot)
+Arrays written: db.tagihan
+No return value
+Write 2 — db.pembayaran push
+
+
+{
+  id:          generateId('pay'),
+  tagihan_id:  tagihanId,
+  nominal:     bayar,
+  metode:      metodeMap[bayarMetode],   // 'TUNAI'|'TRANSFER_MANUAL'|'WALLET'|'QRIS'|'VA'
+  referensi:   vaNumber (VA only),
+  verified_by: 'staf-003',              // hardcoded string literal
+  created_at:  `${tanggal}T08:00:00Z`   // user-input date, hardcoded time
+}
+Inputs used: tagihanId, bayar, metode, tanggal, vaNumber
+Arrays written: db.pembayaran
+Write 3 — db.wallet mutation (Wallet method only)
+
+
+db.wallet[wIdx].saldo      -= bayar
+db.wallet[wIdx].updated_at  = new Date().toISOString()
+db.wallet[wIdx].mutasi.push({
+  id, walletId, tanggal: new Date().toISOString(),
+  nominal: bayar, tipe: 'keluar',
+  label: `Bayar ${tagihan.nama_tagihan}`
+})
+Inputs used: walletSantri.id, bayar, tagihan.nama_tagihan
+Arrays written: db.wallet[].saldo, db.wallet[].mutasi (embedded array)
+Arrays NOT written: db.transaksiWallet (separate top-level array — not touched)
+Write 4 — db.jurnalAkuntansi push
+
+
+{
+  id:         generateId('jurnal'),
+  tanggal:    tanggal (user-input date string),
+  keterangan: keterangan || `Pembayaran ${tagihan.nama_tagihan}`,
+  debit:      debitMap[bayarMetode],     // Tunai→'1001', Transfer/QRIS/VA→'1002', Wallet→'2101'
+  kredit:     kreditMap[tagihan.tipe],   // SPP→'1101', UANG_PANGKAL→'1102', LAINNYA→'4004' (fallback)
+  nominal:    bayar,
+  refId:      tagihanId,
+  refType:    'pembayaran_tagihan'
+}
+kreditMap as defined in code:
+
+
+SPP          → '1101'
+UANG_PANGKAL → '1102'
+ASRAMA       → '1101'   ← not a valid TipeTagihan value
+FORMULIR     → '1101'
+SERAGAM      → '1101'
+BUKU         → '1101'   ← not a valid TipeTagihan value
+KEGIATAN     → '1101'   ← not a valid TipeTagihan value
+LAINNYA      → falls to ?? '4004'  (no explicit mapping)
+Inputs used: tanggal, keterangan, bayarMetode, tagihan.tipe, bayar, tagihanId
+Arrays written: db.jurnalAkuntansi
+COA codes used: hardcoded string literals, not validated against db.chartOfAccounts
+Write 5 — persistDb() called once
+
+Serializes entire db object to localStorage. All four writes above become durable at this point. No intermediate persistence occurs between writes.
+
+Write 6 — kwitansiNo = nextKwitansiNo()
+
+
+export let kwitansiCounter = 1
+export function nextKwitansiNo() { return kwitansiCounter++ }
+Scope: in-memory module variable in db.ts
+Not included in persistDb() / loadDb()
+Resets to 1 on every page reload
+After all writes: Phase → 'success'
+User sees receipt. Optionally prints. Clicks "Selesai" → onSuccess() callback to parent TagihanTab.
+
+STEP 2B — VA Path: Deferred Commit
+Trigger: User selects VA, clicks "Buat VA".
+
+handleSimpan() → generates VA number → sets phase va-loading → setTimeout 2000ms → phase va-waiting
+
+No writes occur here.
+
+User sees "Virtual Account Siap" screen. VA number displayed. No expiry mechanism. No time constraint enforced.
+
+User clicks "Tandai Lunas" → handleVaKonfirmasi() → commitPembayaran(nominal, 'VA')
+
+Commit path identical to Step 2A. All four writes execute identically, with metode = 'VA' and referensi = vaNumber.
+
+SECTION B — Dependency Chain Map
+
+TagihanTab.tsx
+└── CatatPembayaranModal (tagihanId)
+    │
+    ├── READS (at mount, one-time snapshot)
+    │   ├── db.tagihan          → tagihan record + sisa
+    │   ├── db.masterSantri     → santri display name
+    │   └── db.wallet           → saldo display + Wallet validation
+    │
+    └── WRITES (commitPembayaran, sequential, no rollback)
+        │
+        ├── W1: db.tagihan[].nominal_dibayar, .status
+        │       │
+        │       └── READ BY (downstream, reflect updated values):
+        │           ├── AgingPiutangPage  ← reads tagihan.status, nominal_dibayar
+        │           ├── DashboardTab      ← reads tagihan (UNPAID/PARTIAL) for piutang KPI
+        │           └── TagihanTab        ← re-renders on onSuccess()
+        │
+        ├── W2: db.pembayaran[] push
+        │       │
+        │       └── READ BY (downstream):
+        │           ├── DashboardTab       ← SUM(pembayaran.nominal) = total pemasukan KPI
+        │           ├── LaporanTab         ← pembayaran filtered by period = Laba Rugi income
+        │           ├── ArusKasPage        ← pembayaran = operasional inflow
+        │           ├── SumberPendapatanPage ← pembayaran JOIN tagihan.tipe = revenue by category
+        │           └── BudgetVsActualPage ← pembayaran as "actual" income
+        │
+        ├── W3: db.wallet[].saldo, .mutasi (Wallet method only)
+        │       │
+        │       └── READ BY:
+        │           ├── WalletTab (Daftar Wallet) ← reads db.wallet[].saldo
+        │           └── [db.transaksiWallet NOT written — separate array, not touched here]
+        │
+        ├── W4: db.jurnalAkuntansi[] push
+        │       │
+        │       └── READ BY:
+        │           ├── BukuBesarPage      ← filters jurnalAkuntansi by kodeAkun + periode date range
+        │           ├── JurnalOtomatisPage ← displays all auto-generated journals
+        │           ├── NeracaPage         ← aggregates jurnalAkuntansi by COA group
+        │           └── AuditTrailPage     ← displays mutation log (source array unverified)
+        │
+        └── W5: persistDb()
+                └── Serializes all db arrays to localStorage (single atomic localStorage write)
+
+
+INCOME SOURCE DIVERGENCE:
+┌─────────────────────────────────────────────────────┐
+│ Reports reading db.PEMBAYARAN for income:           │
+│   DashboardTab, LaporanTab, ArusKasPage,            │
+│   SumberPendapatanPage, BudgetVsActualPage          │
+│                                                     │
+│ Reports reading db.JURNAL_AKUNTANSI for income:     │
+│   BukuBesarPage, NeracaPage                         │
+│                                                     │
+│ Both sources derive from the same payment event     │
+│ but are computed independently with no             │
+│ reconciliation check between them.                 │
+└─────────────────────────────────────────────────────┘
+SECTION C — Failure Point Map
+Mapping only. No diagnosis. No proposed fix.
+
+FP-01 — sisa read is stale at commit time
+
+sisa is computed once at component mount: tagihan.nominal − tagihan.nominal_dibayar. It is not re-read at commitPembayaran() execution. The window between modal open and commit is unbounded (VA path: user may leave screen open indefinitely). If the same tagihan is modified by another session between mount and commit, sisa is incorrect and bayar = Math.min(nominal, sisa) operates on the wrong ceiling.
+
+FP-02 — Four writes are sequential with no rollback
+
+The four writes (tagihan, pembayaran, wallet, jurnalAkuntansi) execute as independent sequential mutations. If execution stops between any two — due to a thrown exception, browser crash, or memory error — the database is left in a partial state. No mechanism detects or recovers from partial write sequences. persistDb() fires once after all four, so a crash before persistDb() discards all writes; a crash after Write 2 but before Write 4 persists tagihan + pembayaran without the journal.
+
+FP-03 — db.transaksiWallet is not updated on Wallet payments
+
+Write 3 updates db.wallet[].saldo and pushes to db.wallet[].mutasi (the embedded array). The separate top-level db.transaksiWallet array is not touched. Any module reading db.transaksiWallet as the wallet transaction log will not see transactions recorded through this flow. Two ledgers for wallet activity, only one updated.
+
+FP-04 — LAINNYA tipe maps to COA catch-all account 4004
+
+kreditMap has no explicit entry for LAINNYA. The fallback ?? '4004' means every tagihan of type LAINNYA credits account 4004 regardless of what that account actually represents in the COA. No warning is surfaced. The journal is written silently with the fallback account.
+
+FP-05 — COA codes are hardcoded strings, never validated
+
+Debit codes ('1001', '1002', '2101') and kredit codes ('1101', '1102', '4004') are hardcoded string literals inside commitPembayaran. No lookup against db.chartOfAccounts confirms these accounts exist. If COA is restructured (accounts renumbered or removed), journals continue to be written to non-existent account codes without error.
+
+FP-06 — kwitansiCounter resets on every page reload
+
+kwitansiCounter is an in-memory module-level variable. It is not included in persistDb() or loadDb(). Every reload resets it to 1. Kwitansi numbers are not unique across sessions. A receipt printed as KWT-0003 in one session may be duplicated in another.
+
+FP-07 — verified_by is a hardcoded literal, not the session user
+
+verified_by: 'staf-003' is a string literal. It does not reference the authenticated session. Every db.pembayaran record written through this flow attributes the payment to the same staf ID regardless of who is logged in.
+
+FP-08 — created_at time is hardcoded to 08:00:00Z
+
+created_at: \${tanggal}T08:00:00Z`uses the user-selected date but hardcodes the time. All payments appear timestamped at 08:00 UTC, regardless of actual transaction time. Downstream period filters usingcreated_at.startsWith(key)` (month prefix matching) are not affected, but any time-of-day analysis is corrupted.
+
+FP-09 — Journal tanggal can fall outside the open accounting period
+
+The user can input any tanggal in the form. No validation constrains the date to the currently open periodeAkuntansi. The journal is written to db.jurnalAkuntansi with whatever date was entered. BukuBesarPage filters by periode.tanggalMulai to periode.tanggalSelesai. A payment dated outside the open period creates a journal entry that is invisible to Buku Besar and will not reconcile with Neraca for that period.
+
+FP-10 — VA confirmation has no time constraint
+
+The VA flow displays a "bayar sebelum 24 jam" notice in the UI but enforces no actual expiry. The modal can be left in va-waiting phase indefinitely. "Tandai Lunas" remains clickable at any time, committing the payment with the original nominal and date regardless of when it is clicked.
+
+FP-11 — No audit log entry written
+
+db.auditLog and db.auditTrailKeuangan are not touched anywhere in commitPembayaran. No structured audit record is created for the payment event. The only traceability is the db.pembayaran record itself (with the hardcoded verified_by).
+
+FP-12 — Income reported from two independent sources with no reconciliation
+
+DashboardTab, LaporanTab, ArusKasPage, SumberPendapatanPage, and BudgetVsActualPage derive income from db.pembayaran. BukuBesarPage and NeracaPage derive the same income from db.jurnalAkuntansi. Both arrays are written by the same commit, but no mechanism verifies they remain in sync. Any discrepancy between W2 and W4 produces inconsistent figures across reports with no reconciliation signal.
+
+SECTION D — Unknowns Requiring Validation in Phase 3
+ID	Unknown	Where to look
+U-01	Does onSuccess() in TagihanTab re-read db.tagihan from source, or only trigger a re-render of existing state? If re-render only, stale sisa persists in parent.	TagihanTab.tsx — onSuccess handler
+U-02	Does db.transaksiWallet serve a distinct purpose from db.wallet[].mutasi? Are both arrays read by any module, or only one?	All pages importing db.transaksiWallet
+U-03	Do COA codes 1001, 1002, 1101, 1102, 2101, 4004 exist as actual records in db.chartOfAccounts?	db.chartOfAccounts seed data
+U-04	Is db.auditTrailKeuangan the intended audit log for this flow? Is it actively read anywhere, or is it orphaned?	auditTrailKeuangan references across codebase
+U-05	Does persistDb() have any error handling? If localStorage.setItem throws (quota exceeded or private mode restriction), are the four in-memory writes silently lost?	utils.ts persistDb() implementation
+U-06	Which COA accounts does Wallet debit → 2101 actually represent? If 2101 is a liability account, wallet payments are recorded as increasing a liability, not as cash received. This depends on COA seed data.	db.chartOfAccounts record kode: '2101'
+U-07	tagihan.tipe field is typed as TipeTagihan but kreditMap contains entries for ASRAMA, BUKU, and KEGIATAN which are not in TipeTagihan. Are these dead code, or do tagihan records in db.ts use these values despite the type mismatch?	db.tagihan seed data, raw tipe values
+U-08	Is there a mechanism in TagihanTab that prevents opening CatatPembayaranModal on a PAID or WAIVED tagihan? If not, a PAID tagihan can be overpaid by opening the modal again.	TagihanTab.tsx — button render condition
+Phase 2 complete for this slice. Eleven confirmed failure points mapped. Eight unknowns requiring code verification in Phase 3 before any stabilization work begins.
+
+
+
+
+
+I'll work directly from the Phase 2 findings. No new code reads needed — classifying what's already mapped.
+
+PHASE 3 — GAP AUDIT: CatatPembayaranModal Payment Flow
+Scope: FP-01 through FP-12 and U-01 through U-08 from Phase 2. Classification only.
+
+SECTION A — P0 Critical Defects
+DEF-01
+Severity: P0
+Source: FP-02
+
+Finding: Four sequential writes execute with no atomicity and no rollback.
+
+commitPembayaran performs four independent in-memory mutations — db.tagihan, db.pembayaran, db.wallet, db.jurnalAkuntansi — followed by a single persistDb(). Nothing coordinates these writes. If execution halts between any two, the database is left in a partial state. There is no detection mechanism and no recovery path.
+
+Partial write states this produces:
+
+Stopped after	State left in db
+W1 only	Tagihan marked PAID, no payment record exists
+W2 only	Tagihan PAID, payment recorded, no journal entry
+W3 only	Tagihan PAID, payment recorded, wallet debited, no journal
+Before persistDb()	All four writes in memory, none survive page reload
+Business impact if ignored:
+
+A santri's tagihan is marked PAID with no matching pembayaran record. Finance has no evidence the payment occurred but the debt is cleared.
+A payment is recorded in db.pembayaran with no corresponding journal entry. Income appears in DashboardTab and LaporanTab but not in BukuBesarPage or NeracaPage. The two sets of financial reports diverge permanently for that transaction with no way to identify which transaction caused it.
+Wallet balance can be debited without a journal entry recording the liability reduction.
+What must be validated first before fixing:
+Whether any of the four arrays has existing records that already reflect a partial write from prior sessions. A partial write that already exists in localStorage cannot be fixed by changing the write sequence — it requires a data audit first.
+
+DEF-02
+Severity: P0
+Source: FP-12
+
+Finding: Income is derived from two independent data sources across different reports, with no reconciliation mechanism between them.
+
+Five reporting modules — DashboardTab, LaporanTab, ArusKasPage, SumberPendapatanPage, BudgetVsActualPage — compute income by summing db.pembayaran.nominal. Two accounting modules — BukuBesarPage, NeracaPage — compute the same income by aggregating db.jurnalAkuntansi. Both arrays are written by the same commit (W2 and W4), but they are written independently as separate push operations.
+
+This means any defect in W4 — a wrong COA code, a date outside the open period, a thrown exception — produces a state where cash reports and accounting reports show different income figures for the same transaction. Neither report surface shows an error. Both look complete to the user.
+
+Business impact if ignored:
+
+The Balance Sheet (NeracaPage) and the Income Summary (LaporanTab) are derived from different source arrays. They can show different total income for the same period with no signal to the operator.
+BudgetVsActualPage compares pembayaran-based income against anggaranTahunan. The NeracaPage reflects jurnalAkuntansi-based income. A stakeholder reading both sees inconsistent figures.
+This is a systematic condition, not a probabilistic one. It is present on every transaction where W2 and W4 produce different effective values — which includes every LAINNYA payment (DEF-03 below) and every payment dated outside the open period (DEF-05 below).
+What must be validated first before fixing:
+Whether any transactions already exist in db.pembayaran that have no corresponding entry in db.jurnalAkuntansi with matching refId. This determines whether the divergence is theoretical or already present in the seeded data.
+
+DEF-03
+Severity: P0
+Source: FP-04 + FP-05 (collapsed)
+
+Finding: Journal entries are written to hardcoded COA account codes that are never validated against db.chartOfAccounts, and one billing type (LAINNYA) produces a silent misdirected journal entry.
+
+The kreditMap inside commitPembayaran is a hardcoded object. Account codes '1001', '1002', '1101', '1102', '2101', '4004' are string literals. No lookup against db.chartOfAccounts verifies that these codes exist or that the named accounts are the correct classification for the transaction type.
+
+Additionally, TipeTagihan includes 'LAINNYA' but kreditMap has no entry for it. The fallback ?? '4004' means every payment against a LAINNYA tagihan credits account 4004 regardless of what that account represents in the COA. No warning is surfaced to the user or the operator.
+
+Dead entries in kreditMap (ASRAMA, BUKU, KEGIATAN) are not in TipeTagihan — they are unreachable code, but their presence creates maintenance confusion about what account codes are authoritative.
+
+Business impact if ignored:
+
+NeracaPage and BukuBesarPage aggregate by COA code. Journals written to a non-existent code are invisible to both. Income for those transactions disappears from accounting reports silently.
+All LAINNYA payments are consistently misclassified into a catch-all account. If account 4004 is not an income account, NeracaPage will produce a structurally wrong balance sheet for every LAINNYA payment in the system.
+If COA codes are renumbered in db.chartOfAccounts, all historical journals become misclassified with no migration path.
+What must be validated first before fixing:
+
+Whether db.chartOfAccounts contains records with kode values '1001', '1002', '1101', '1102', '2101', '4004' (U-03).
+What account 2101 is classified as — debit or credit normal, and what its account group is (U-06). If 2101 is a liability account, Wallet payments are journaled as a liability increase rather than a cash receipt, which inverts the accounting entry.
+SECTION B — P1 Major Defects
+DEF-04
+Severity: P1
+Source: FP-03
+
+Finding: Wallet payments update db.wallet[].saldo and db.wallet[].mutasi but do not update db.transaksiWallet, the separate top-level wallet transaction array.
+
+Two parallel data structures exist for wallet activity. commitPembayaran writes to only one. Any module reading db.transaksiWallet for wallet history will not see transactions that originated from this payment flow.
+
+Business impact if ignored:
+Wallet reconciliation (RekonHarianPage) and any future wallet audit report that reads db.transaksiWallet will undercount wallet outflows. Wallet balance in db.wallet[].saldo and transaction count in db.transaksiWallet will be permanently out of sync for every wallet payment processed through this modal.
+
+What must be validated first before fixing:
+Whether db.transaksiWallet is actually read by any active module in the current codebase, or whether it is seeded data that is not currently consumed. If no module reads it, the impact is deferred. If WalletTab or RekonHarianPage reads it, the impact is live.
+
+DEF-05
+Severity: P1
+Source: FP-09
+
+Finding: The tanggal field in the form accepts any date. The resulting journal entry is written with that user-supplied date and no validation against the currently open periodeAkuntansi date range.
+
+BukuBesarPage filters db.jurnalAkuntansi strictly by periode.tanggalMulai to periode.tanggalSelesai. A journal entry dated outside this range is written to db.jurnalAkuntansi but filtered out of Buku Besar and invisible to NeracaPage period computations.
+
+Business impact if ignored:
+A teller who records a payment with a backdated or forward-dated tanggal writes a payment to db.pembayaran that appears in cash-based income reports, but writes a journal to db.jurnalAkuntansi that is invisible to the accounting ledger for the relevant period. Cash-basis reports and accrual-basis reports diverge for that transaction. Period closing cannot detect this because the journal entry simply does not appear in the period's Buku Besar.
+
+What must be validated first before fixing:
+Whether any existing db.jurnalAkuntansi records with refType: 'pembayaran_tagihan' already have tanggal values that fall outside the date range of any open or closed periodeAkuntansi. If they do, those journals are already invisible to Buku Besar.
+
+DEF-06
+Severity: P1
+Source: FP-11
+
+Finding: commitPembayaran writes no entry to db.auditLog or db.auditTrailKeuangan. No structured audit record is created for the payment event.
+
+The only traceability for a completed payment is the db.pembayaran record itself — which contains a hardcoded verified_by (DEF-07 below) and a hardcoded timestamp (DEF-09 below). There is no before/after state record, no actor identification, and no timestamp of when the action occurred.
+
+Business impact if ignored:
+Any dispute over whether a payment was recorded, who recorded it, and what the tagihan state was before the payment is irresolvable from the database alone. An operator who records a payment cannot be held accountable through system logs. A mistaken payment (wrong nominal, wrong tagihan) cannot be traced to its originating actor.
+
+What must be validated first before fixing:
+Which array — db.auditLog or db.auditTrailKeuangan — is the established audit log for financial operations in this system (U-04). Writing to the wrong array creates a second orphaned audit trail.
+
+DEF-07
+Severity: P1
+Source: FP-07
+
+Finding: verified_by: 'staf-003' is a hardcoded string literal in db.pembayaran push. It does not reference the authenticated session user.
+
+Every payment recorded through this modal, regardless of who is logged in, is attributed to the same staf ID in the permanent payment record.
+
+Business impact if ignored:
+The payment record is the primary evidence of who processed a payment. If staf-003 is a real staf account, that individual accumulates attribution for every payment in the system. Financial audit, fraud investigation, or error investigation that references verified_by in db.pembayaran produces systematically wrong findings.
+
+What must be validated first before fixing:
+Whether the authenticated session is accessible from within CatatPembayaranModal (whether useAuthPanel or equivalent is available in the component's scope). If session is not accessible, fixing verified_by requires a props change from TagihanTab as well.
+
+DEF-08
+Severity: P1
+Source: FP-01
+
+Finding: sisa is computed once at component mount as tagihan.nominal − tagihan.nominal_dibayar. It is not re-read at commitPembayaran() execution time. bayar = Math.min(nominal_input, sisa) operates on the mount-time snapshot.
+
+In the current single-session demo environment, the probability of stale data is low. In a multi-user production deployment, a second session modifying the same tagihan between modal open and submit would cause this modal to apply an incorrect payment ceiling.
+
+Business impact if ignored:
+In a multi-user environment: a partially paid tagihan can be overpaid if two sessions process payments concurrently. The tagihan's nominal_dibayar can exceed nominal, which is guarded by the = nominal cap in Write 1, but the excess payment is still pushed to db.pembayaran as a valid record, effectively creating a credit balance that the system has no mechanism to handle.
+
+What must be validated first before fixing:
+Whether onSuccess() in TagihanTab re-reads db.tagihan from source or only triggers a re-render (U-01). If it re-reads from source, the mount-time snapshot problem is self-correcting between payments. If it does not, stale values can propagate across sequential payments to the same santri within the same session.
+
+SECTION C — P2 and P3 Lower Risks
+DEF-09
+Severity: P2
+Source: FP-06
+
+Finding: kwitansiCounter is an in-memory module-level variable not included in persistDb() or loadDb(). It resets to 1 on every page reload.
+
+Business impact if ignored: Kwitansi numbers are not unique across sessions. Two receipts printed in different sessions can carry the same number. For regulatory or audit purposes, duplicate receipt numbers create reconciliation ambiguity. Does not corrupt financial data but undermines document integrity.
+
+What must be validated first before fixing: Whether kwitansi numbers are referenced anywhere outside the receipt print view — specifically whether db.pembayaran or any other array stores the kwitansi number as a field. If not stored, the impact is limited to printed paper receipts only.
+
+DEF-10
+Severity: P2
+Source: FP-08
+
+Finding: created_at is set to ${tanggal}T08:00:00Z — user-selected date, hardcoded time of day.
+
+Business impact if ignored: All payment records carry a false timestamp of 08:00 UTC regardless of actual transaction time. Month-prefix filtering (created_at.startsWith(thisMonth)) used by DashboardTab and SumberPendapatanPage is not affected. Any future time-of-day analysis, shift reconciliation, or intraday reporting would be systematically incorrect. Low risk now, growing risk as reporting sophistication increases.
+
+What must be validated first before fixing: Whether any existing report or module performs time-of-day filtering or grouping on created_at. If none do, the practical impact is currently zero.
+
+DEF-11
+Severity: P2
+Source: FP-10
+
+Finding: The VA flow displays "bayar sebelum 24 jam" but enforces no expiry. The va-waiting phase persists indefinitely. "Tandai Lunas" remains clickable at any point after VA generation.
+
+Business impact if ignored: An operator generates a VA number, closes the modal without completing, and returns days later to click "Tandai Lunas" — committing a payment with the original nominal and the original date the modal was opened. The payment is processed as though it occurred on the modal-open date, not the actual confirmation date. Low probability in practice but creates a backdating mechanism.
+
+What must be validated first before fixing: Whether VA is intended to be a real payment integration path or purely simulation. If it is simulation only, the risk is documentation-level only.
+
+DEF-12
+Severity: P2
+Source: U-08
+
+Finding: No evidence in the mapped flow of a guard preventing CatatPembayaranModal from being opened on a tagihan with status: 'PAID' or status: 'WAIVED'. If TagihanTab does not conditionally hide or disable the "Catat Pembayaran" button for closed tagihan, a user can initiate a second payment on a fully settled debt.
+
+Write 1 caps nominal_dibayar at nominal, so the tagihan record is protected from inflation. However, Write 2 still pushes a db.pembayaran record with the excess nominal, creating a phantom payment record with no corresponding tagihan liability.
+
+What must be validated first before fixing: Whether TagihanTab renders the payment button conditionally based on tagihan status. This is a one-line verification in TagihanTab.tsx that determines whether DEF-12 is live or already handled.
+
+DEF-13
+Severity: P3
+Source: FP-04 (dead code component only)
+
+Finding: kreditMap contains entries for ASRAMA, BUKU, and KEGIATAN which are not members of TipeTagihan. These entries are unreachable by any valid tagihan record. They are dead code but create a false impression that the system handles these billing types through this account mapping.
+
+Business impact if ignored: None — the entries cannot be reached. Risk is maintenance confusion only: a developer extending the system may assume these mappings are intentional and valid, and extend them rather than questioning their existence.
+
+SECTION D — Recommend ONE Defect to Fix First in Phase 4
+Recommended first fix: DEF-01 — Four writes with no atomicity or rollback.
+
+Why DEF-01 before all others:
+
+DEF-01 is the only defect whose failure mode cannot be corrected after the fact.
+
+Every other P0 and P1 defect in this audit produces wrong data that is consistently wrong — a journal written to the wrong COA code (DEF-03) is wrong every time in the same predictable way; a missing wallet transaction (DEF-04) is missing every time; a hardcoded verified_by (DEF-07) is always the same wrong value. These defects are systematic, detectable, and correctable in bulk once identified.
+
+DEF-01 produces inconsistently wrong data — the database ends up in a different broken state depending on exactly which write was in progress when execution halted. A tagihan that is PAID with no payment record is a different corruption than a payment record with no journal entry. Neither is detectable from the data itself because nothing marks a record as "partially committed." There is no way to query the database and identify which records are victims of a partial write.
+
+The practical consequence is this: fixing DEF-03, DEF-04, or DEF-05 without first fixing DEF-01 means the corrected writes can still be partially committed. You produce more accurate journal entries that can still end up half-written. The fixes do not compound; they are individually negated by the unresolved root.
+
+Additionally: DEF-01 is self-contained. Fixing it does not require resolving any of the eight open unknowns. It does not depend on a design decision about which data source is authoritative for income reporting (DEF-02 does). It does not depend on knowing whether the session user is accessible in scope (DEF-07 does). It does not depend on identifying the correct audit log array (DEF-06 does). It is the one fix that can be executed immediately without prerequisite validation, and it makes every subsequent fix in this flow more reliable by ensuring that once a corrected write executes, it either succeeds completely or leaves the database unchanged.
+
+
+
+A critical finding emerged from the scan: the same unatomic write pattern exists in six additional locations beyond CatatPembayaranModal. This changes the scope of the plan. All sections below account for that.
+
+PHASE 4 — FIX PLAN: DEF-01 Sequential Writes / No Atomicity
+Planning only. No code.
+
+SECTION A — Root Cause Analysis
+The defect has three structural causes that compound each other.
+
+Cause 1: No financeStore means no coordinating authority for multi-array writes.
+
+In domains with a Zustand store, mutations are encapsulated inside store actions. The store is the natural boundary for wrapping multi-array operations as a unit. Finance has no store. Every write sequence lives directly inside the component that triggered it, with no shared coordination layer above individual array operations.
+
+This is not the cause of the defect by itself — a component can implement safe write coordination — but it means every component that performs financial writes must independently solve the atomicity problem. None currently do.
+
+Cause 2: db.ts exposes arrays as mutable in-memory references with no write guard.
+
+db.tagihan, db.pembayaran, db.wallet, and db.jurnalAkuntansi are exported as plain JavaScript arrays. Any module can push to or mutate any array at any time. There is no write registry, no transaction scope, and no mechanism that requires all related arrays to be written together. persistDb() is a separate, manually called function — not an automatic consequence of mutation.
+
+The design is appropriate for a mock database, but it means that "commit all four writes then persist" is a pattern that must be explicitly enforced by the caller. No caller currently enforces it.
+
+Cause 3: The pattern is copied across six additional sites.
+
+The scan confirms that commitPembayaran in CatatPembayaranModal is not an isolated case. The identical uncoordinated write pattern — multiple sequential db mutations followed by a single persistDb() — exists in:
+
+File	Writes performed without rollback
+KonfirmasiTransferModal.tsx	tagihan + pembayaran + jurnalAkuntansi
+TagihanTab.tsx	jurnalAkuntansi (×2 separate call sites)
+WalletTab.tsx	wallet.saldo + wallet.mutasi + jurnalAkuntansi
+PengeluaranTab.tsx	jurnalAkuntansi
+apps/portal/.../TagihanOrtuPage.tsx	tagihan + pembayaran + jurnalAkuntansi
+apps/portal/.../DaftarPage.tsx	pembayaran + jurnalAkuntansi
+Any fix scoped only to CatatPembayaranModal eliminates the defect in one location while leaving it active in six others, including KonfirmasiTransferModal which performs an identical write sequence for the same business operation through a different entry point.
+
+SECTION B — Fix Strategy Options
+Option 1: In-component snapshot + try/catch rollback
+
+Apply directly inside CatatPembayaranModal.commitPembayaran(). Before any write, clone the specific records that will be mutated. Wrap all four writes in a try/catch block. On exception, restore from clones and skip persistDb(). On success, call persistDb().
+
+Affected records to snapshot:
+
+db.tagihan[idx] — the tagihan record being paid
+db.wallet[wIdx] and db.wallet[wIdx].mutasi — only on Wallet method, requires explicit array clone to avoid shared reference
+Pros:
+
+Smallest possible change. Touches one file only.
+No new abstractions, no new dependencies.
+Change is fully contained and reviewable in isolation.
+Risks:
+
+Snapshot must be manually kept in sync with the write list. A future write added to commitPembayaran without a matching snapshot creates a silent gap.
+The embedded wallet.mutasi array requires a deep clone, not a shallow one. A shallow clone of the wallet object shares the mutasi reference — a push to the array during the try block cannot be rolled back by restoring the parent object.
+Does nothing for the six other sites with the same defect. Each site must independently solve its own snapshot problem, creating six separate maintenance points.
+Creates no shared pattern for future financial write sequences to follow.
+Impact radius: CatatPembayaranModal.tsx only.
+
+Option 2: Extract to a shared recordPayment() utility in packages/shared/src/lib/utils.ts
+
+Move the entire write sequence — including snapshot, try/catch, rollback, and persistDb() — into a standalone exported function in the shared package. CatatPembayaranModal.commitPembayaran() becomes a thin caller of this function. KonfirmasiTransferModal and portal payment pages can be migrated to the same utility in subsequent phases.
+
+The function accepts payment parameters as a typed argument object and returns a success/failure result. It owns the snapshot, the four writes, the rollback, and persistDb(). No caller handles any of this directly.
+
+Pros:
+
+Same atomicity protection as Option 1 — no stronger, no weaker at the technical level.
+Creates a single, auditable, testable home for the payment write sequence.
+Establishes a pattern that all six other write sites can follow in subsequent phases, rather than each independently solving the problem differently.
+Consistent with the existing pattern in utils.ts where persistDb(), generateId(), and nextKwitansiNo() already live.
+Prevents future callers from reimplementing the write sequence from scratch by providing a ready-made safe path.
+Risks:
+
+Touches three files: CatatPembayaranModal.tsx, packages/shared/src/lib/utils.ts, packages/shared/src/index.ts.
+Function signature must accommodate CatatPembayaranModal's specific write set without being prematurely over-generalized for callers that do not yet exist.
+utils.ts is already large. Adding financial write logic to a general utility file blurs its purpose.
+If the function signature is designed too narrowly (fitting only CatatPembayaranModal's write set), it will need to be revised when KonfirmasiTransferModal is migrated — requiring a second touching of the shared file.
+Impact radius: CatatPembayaranModal.tsx + packages/shared/src/lib/utils.ts + packages/shared/src/index.ts.
+
+Option 3: Prepare-then-apply — construct all payloads before touching any array
+
+Construct all four write payloads as plain objects — newPembayaran, newJurnal, walletDelta — before mutating any db array. Validate all payloads at construction time (nominal validity, COA code existence, wallet saldo re-read). Only if all payloads construct and validate without error, apply them in sequence to the arrays, then call persistDb().
+
+The key distinction from Options 1 and 2: this approach eliminates the need for snapshot/rollback by ensuring that if any payload fails to construct, no db mutation has occurred. Construction is safe to fail; array mutation is not.
+
+Pros:
+
+No snapshot logic required, which eliminates the embedded-array cloning problem.
+Implicitly absorbs DEF-03 (COA code validation) and the wallet saldo staleness aspect of DEF-08 as side effects, at no additional implementation cost — because validation is built into the construction phase.
+Array mutations (push, property assignment) in JavaScript are effectively infallible at runtime — so the "apply" phase is extremely unlikely to fail after "prepare" succeeds. The real failure surface is construction, which this approach makes safe.
+Risks:
+
+Does not protect against runtime errors during array mutation if they somehow do occur (e.g., db.tagihan[idx] is undefined because the record was removed between prepare and apply). These cases are edge-case unlikely but not impossible.
+Requires resolving U-03 (COA codes in db.chartOfAccounts) and U-06 (account 2101 classification) before validation logic can be written correctly. These unknowns gate the implementation.
+Does not produce a shared utility — same issue as Option 1, each of the six other sites must independently implement the prepare-then-apply pattern.
+Slightly more complex construction logic to read and maintain.
+Impact radius: CatatPembayaranModal.tsx only.
+
+SECTION C — Recommended Option
+Option 2: Extract to a shared recordPayment() utility in packages/shared/src/lib/utils.ts.
+
+Incorporating Option 3's prepare-then-apply principle inside the utility.
+
+The reasoning is grounded in the scan findings, not in preference for elegance.
+
+The grep confirmed that DEF-01 exists in six locations beyond CatatPembayaranModal. Two of those — KonfirmasiTransferModal and TagihanOrtuPage — perform an identical business operation (recording a tagihan payment with a journal entry) through different entry points. If Option 1 or 3 is applied only to CatatPembayaranModal, those two locations remain broken for the same defect. A future incident traced to a partial write in KonfirmasiTransferModal will be harder to diagnose because the team will have already "fixed" the payment write defect in Phase 4 and may not look there.
+
+Option 2 avoids this by establishing a shared function that becomes the authoritative location for the payment write sequence. CatatPembayaranModal is migrated first. KonfirmasiTransferModal and the portal pages are queued for subsequent migration. No new write sequence is added to any component going forward — all callers route through the utility.
+
+The internal implementation of the utility should apply Option 3's prepare-then-apply principle: construct all payloads first, validate them, then apply mutations. This eliminates the embedded-array snapshot cloning problem that makes Option 1 brittle, while still wrapping the apply phase in a try/catch for resilience.
+
+Scope discipline: The utility function should be scoped exactly to what CatatPembayaranModal currently needs. No future-caller generalization in Phase 4. The function signature should carry a versioned comment noting it is designed for the CatatPembayaranModal write set and must be reviewed before accepting callers with different write shapes.
+
+SECTION D — Regression Risks
+REG-01 — KonfirmasiTransferModal is not migrated in Phase 4 but shares the same user-facing operation.
+
+A teller has two paths to record a tagihan payment: CatatPembayaranModal (direct payment) and KonfirmasiTransferModal (confirming a transfer uploaded by the portal). After Phase 4, the first path is safe. The second remains unatomic. If a defect occurs through the second path, it will be attributed to a regression in the payment fix — because the symptoms are identical — when in fact it is a pre-existing condition in a file that was not touched.
+
+Mitigation before fixing: explicitly document that KonfirmasiTransferModal carries the same DEF-01 pattern and is queued for Phase 5, so the team does not confuse its defects with Phase 4 regressions.
+
+REG-02 — The new shared utility becomes a single point of failure for the payment write sequence.
+
+Once CatatPembayaranModal routes through recordPayment(), a bug introduced into that utility affects every caller. Currently, each component has its own write logic — a bug in one does not propagate to others. After extraction, they share a code path. This is the right long-term trade, but it means the utility must be implemented carefully and its first version must be audited before other callers are migrated.
+
+REG-03 — Rollback on a wallet record requires deep-cloning the embedded mutasi array.
+
+Whether the snapshot is inside the utility or elsewhere, db.wallet[wIdx].mutasi is an embedded array, not a scalar. A shallow clone of the wallet object ({ ...wallet }) shares the mutasi array reference with the original. If a push to mutasi occurs before a failure, restoring the shallow-cloned object does not undo the push — the array reference is shared. The rollback silently fails for wallet mutations.
+
+This is not a regression introduced by the fix — the current code has no rollback at all. But it is a risk that the fix plan must explicitly account for during implementation.
+
+REG-04 — persistDb() failure is not addressed and must not be confused with a regression.
+
+persistDb() calls localStorage.setItem() with no error handling. If localStorage is unavailable (private browsing mode on some browsers, storage quota exceeded), the call throws silently or fails silently. All four in-memory writes are correct at that point, but they are lost on the next page reload.
+
+This is a pre-existing condition that this fix does not address and cannot address without a separate change to persistDb(). After Phase 4, a user who experiences data loss due to localStorage failure may incorrectly attribute it to the payment fix. This should be documented as a known pre-existing limitation before the fix ships.
+
+REG-05 — Export added to packages/shared/src/index.ts touches a shared module boundary.
+
+Adding recordPayment to the shared package's index exports means both the panel and portal can import it. If the function is accidentally imported and called from a portal page that does not go through the same validation path, the utility's assumptions (that db.tagihan has the target record, that the metode map is complete) may not hold. The export should be named clearly to communicate its intended scope.
+
+SECTION E — Validation Plan Before Coding
+These items must be confirmed before a single line of implementation is written.
+
+V-01 — Confirm the complete write set of commitPembayaran.
+
+The Phase 2 map identified four writes: db.tagihan, db.pembayaran, db.wallet (conditional), db.jurnalAkuntansi. Verify by reading commitPembayaran once more in full, line by line, that no additional array is touched — no db.auditLog, no db.transaksiWallet, no other write. If any additional write exists, the utility's write set is incomplete.
+
+Why now: The snapshot and prepare phases of the utility must enumerate every array that is mutated. A missed array means a missed rollback target.
+
+V-02 — Confirm onSuccess() in TagihanTab re-reads db.tagihan from source (U-01).
+
+If onSuccess() only triggers a React state update without re-reading db.tagihan, a successfully committed payment that is immediately followed by a second payment on the same tagihan will use a stale sisa value in the second modal open. This is DEF-08 and is not fixed by DEF-01's fix — but confirming the behavior tells us whether DEF-08 manifests in the same user session as DEF-01 or only across sessions.
+
+Why now: If onSuccess() does re-read from source, the interaction between DEF-01 fix and DEF-08 is clean. If it does not, a note must be added to the Phase 4 implementation that DEF-08 must be fixed concurrently or it will surface more visibly after DEF-01 is resolved.
+
+V-03 — Confirm all db.wallet seed records have mutasi initialized as an array, not undefined.
+
+The current code guards with if (!db.wallet[wIdx].mutasi) db.wallet[wIdx].mutasi = []. The prepare-then-apply approach in the utility must know whether to construct the mutasi entry against an initialized array or against an undefined field. If seed data has mutasi: undefined on any record, the utility must handle this during payload construction, not during the apply phase.
+
+V-04 — Resolve U-03: Confirm COA codes used in commitPembayaran exist in db.chartOfAccounts.
+
+The prepare-then-apply implementation will validate COA codes during payload construction. Before coding, read db.chartOfAccounts seed data and confirm that '1001', '1002', '1101', '1102', '2101', '4004' exist as kode values. If any do not exist, the validation step will throw on every legitimate payment — making the fix cause immediate breakage on first use.
+
+Why now: This is a blocking prerequisite for Option 3's validation logic inside the utility.
+
+V-05 — Resolve U-06: Confirm the account group of COA code 2101.
+
+If account 2101 is classified as a liability account (which 2xxx numbering convention suggests), then Wallet method payments are journaled as debit-to-liability rather than debit-to-cash. This is a DEF-03 variant that the Phase 4 fix will touch when it validates COA codes. Knowing what 2101 represents before coding determines whether the debit mapping for Wallet needs a correction at the same time, or whether it should be deferred to a separate DEF-03 fix.
+
+V-06 — Confirm persistDb() has no existing error handling.
+
+Read utils.ts persistDb() implementation and confirm whether localStorage.setItem is wrapped in any try/catch. If it already swallows errors, document it. If it does not, confirm that the Phase 4 fix plan includes a note that persistDb() failure is out of scope and pre-existing, so it is not confused with a regression.
+
+V-07 — Document all six additional partial-write sites before Phase 4 implementation begins.
+
+Before fixing CatatPembayaranModal, produce a one-line entry for each of the six other identified sites (file, function, write set). This becomes the Phase 5 backlog input and prevents the Phase 4 fix from being marked "done" on DEF-01 when the defect remains active in five other locations.
+
+
+
+
+Before implementation, challenge the recommended fix. This is phase 4.5.
+
+Stress-test Recommended Option 2.
+
+Answer only:
+
+1. What could be wrong or incomplete about this recommended approach?
+2. What hidden risks might Option 2 introduce?
+3. Is there a smaller safer fix than Option 2?
+4. If you had to argue AGAINST Option 2, what would be your strongest argument?
+5. After challenging it, do you still recommend Option 2 or change recommendation?
+
+No code.
+Design challenge only.
+
+
+
+Reading each modified file to audit from source, not from memory.
+
+Read CatatPembayaranModal.tsx (lines 101-200)
+Read KonfirmasiTransferModal.tsx (lines 21-110)
+Read TagihanTab.tsx (lines 60-154)
+Read WalletTab.tsx (lines 15-69)
+Read TagihanOrtuPage.tsx (lines 69-118)
+Read DaftarPage.tsx (lines 76-140)
+Post-Implementation Review — DEF-01 Fix (7 instances)
+1. Exact Files Modified
+Six files, seven instances:
+
+File	Functions patched
+apps/panel/src/pages/finance/components/CatatPembayaranModal.tsx	commitPembayaran()
+apps/panel/src/pages/finance/components/KonfirmasiTransferModal.tsx	handleKonfirmasi(), handleTolak()
+apps/panel/src/pages/finance/tabs/TagihanTab.tsx	generate() in GenerateSPPModal, save() in TambahTagihanModal
+apps/panel/src/pages/finance/tabs/WalletTab.tsx	handleSimpan() in TopUpModal
+apps/portal/src/pages/ortu/TagihanOrtuPage.tsx	simulasiPGKonfirmasi()
+apps/portal/src/pages/daftar/DaftarPage.tsx	handleSubmit()
+2. Logic Change Summary Per File
+CatatPembayaranModal — commitPembayaran()
+
+idx === -1 guard moved to a hard early return with setError(), instead of being a conditional wrapper. Previously, if idx === -1, the tagihan writes were skipped but db.pembayaran.push() and db.jurnalAkuntansi.push() still executed — a pre-existing orphan-write bug. That bug is now fixed as a side effect.
+wIdx computation moved outside the try block so the catch block can reference it for wallet rollback.
+All four writes wrapped in try/catch. Snapshot of six values taken before the try block.
+nextKwitansiNo() moved from before persistDb() to after it. Receipt number is now only issued after persistence succeeds.
+On catch: six values restored, setError() called with user-facing message.
+KonfirmasiTransferModal — handleKonfirmasi()
+
+Five snapshot values captured: nominal_dibayar, status, buktiTransfer (shallow clone), pembayaran.length, jurnalAkuntansi.length.
+All writes wrapped in try/catch. onSuccess() moved inside try.
+On catch: five values restored. No user feedback — catch block is empty beyond restoration.
+KonfirmasiTransferModal — handleTolak()
+
+Two snapshot values: status, buktiTransfer (shallow clone).
+Writes and onSuccess() wrapped in try. No user feedback on catch.
+TagihanTab — generate() in GenerateSPPModal
+
+Entire forEach loop wrapped in try. Length snapshots taken before the loop.
+On catch: db.tagihan.length and db.jurnalAkuntansi.length truncated back. No user feedback.
+TagihanTab — save() in TambahTagihanModal
+
+generateId() calls moved inside try (they were previously outside).
+Two array pushes wrapped in try. Length snapshots before.
+On catch: both lengths truncated. No user feedback.
+WalletTab — handleSimpan()
+
+if (wIdx !== -1) conditional wrapper removed. Replaced with early return on wIdx === -1.
+persistDb() + onSuccess() moved inside the wallet write block (they were previously outside the if in the original code, meaning persistDb was called even when no mutations happened).
+Deep clone of mutasi array taken before try.
+On catch: saldo, updated_at, mutasi, and jurnalAkuntansi.length restored. No user feedback.
+TagihanOrtuPage — simulasiPGKonfirmasi()
+
+if (idx >= 0) guard replaced with early return on idx < 0.
+setBayarModal(CLOSED) and setRefresh() moved inside the try block. Previously they were outside the if block, meaning they executed even on idx < 0.
+On catch: three values restored. No user feedback.
+DaftarPage — handleSubmit()
+
+Six length snapshots taken after the await new Promise delay, immediately before the first write.
+All six array writes wrapped in try. setIsSubmitting(false) + navigate() inside try.
+On catch: six lengths truncated, setIsSubmitting(false) called. No user feedback.
+3. Behavior Changed Beyond Rollback Protection
+Three confirmed behavioral changes, one in each of the high-traffic panel paths:
+
+CatatPembayaranModal — kwitansi counter timing. nextKwitansiNo() now runs after persistDb() succeeds, not before. The counter only increments on a successful transaction. Previously, if persistDb() had thrown (it cannot in the original code since there is no error handling, but theoretically), the counter would have been incremented with no corresponding record. The new ordering is more correct. The receipt screen is now unreachable if persistDb() throws.
+
+CatatPembayaranModal — orphan write on idx === -1 eliminated. This is a pre-existing defect that was silently fixed. In the old code: if tagihan was not found by findIndex, the tagihan mutation was skipped, but db.pembayaran.push() and db.jurnalAkuntansi.push() still ran, creating records with a valid tagihan_id that points to a non-existent tagihan. This is now blocked by the early return.
+
+WalletTab — persistDb() no longer called on wIdx === -1. Old behavior: if walletSantri existed in component state but its db record was gone (nearly impossible, but structurally possible), persistDb() and onSuccess() would be called with no mutations having occurred — silent success. New behavior: returns early, modal stays open. This is functionally better but the behavior is different.
+
+TagihanOrtuPage — modal and refresh only triggered on success. Old: setBayarModal(CLOSED) and setRefresh() ran unconditionally after the write block. New: only run inside try. If persistDb() throws, modal stays open with no indication of failure.
+
+4. Assumptions Introduced by the Fix
+A-1: Array length truncation assumes no concurrent appends between snapshot and rollback.
+db.tagihan.length = prevTagihanLen removes everything appended after the snapshot. In a single-threaded JS environment with synchronous writes, no other function can append to the same array during the try block. This holds for all synchronous sites. DaftarPage has an async boundary, but the snapshot is taken after the await, so the write block itself is synchronous — the assumption holds there too.
+
+A-2: Shallow clone of buktiTransfer is sufficient.
+{ ...db.tagihan[idx].buktiTransfer! } in KonfirmasiTransferModal. All mutations inside the try set scalar fields on buktiTransfer (status, nominalDiterima, dikonfirmasiOleh, dikonfirmasiAt). No nested arrays or objects are mutated. The shallow clone correctly captures all values that need restoration. If a future change added a nested structure to buktiTransfer, this snapshot would become insufficient without a corresponding change here.
+
+A-3: Silent catch is acceptable for five sites.
+Five of the seven instances provide no user feedback on failure. The assumption is that persistDb() — the only realistic throw source — fails so rarely (localStorage quota exceeded) that silent failure is acceptable. If this assumption is wrong, all five of those catch blocks need setError() calls, which in turn require adding error state to those components.
+
+A-4: DaftarPage snapshot timing is safe across the async boundary.
+Snapshots are taken inside handleSubmit(), after await new Promise(r => setTimeout(r, 1000)). If another user action mutated db.calonSantri or db.pendaftaran during that 1-second delay (not possible in a single-user mock-db session, but worth stating), the snapshot would capture the post-mutation lengths and the rollback would truncate to the wrong position. This assumption holds under the current mock-db + single-browser-tab model.
+
+5. Potential Regressions to Manually Test
+In priority order:
+
+CatatPembayaranModal — Wallet payment full path. Confirm: saldo decreases correctly, mutasi record appears in wallet history immediately, journal shows D:2101. Then open wallet tab and confirm the new mutasi entry is present. This is the only path that exercises the deep-clone rollback code.
+
+CatatPembayaranModal — VA payment path. The VA path now calls commitPembayaran(nominal, 'VA') from handleVaKonfirmasi(). Confirm: the vaNumber state is in scope at the time commitPembayaran runs and correctly appears on the referensi field in the pembayaran record.
+
+CatatPembayaranModal — Partial payment accumulation. Pay 50% of a tagihan, verify status → PARTIAL. Pay the remaining 50%, verify status → PAID and nominal_dibayar equals nominal exactly. The clamping logic (Math.min(bayarNominal, sisa)) was not changed but the surrounding guards were restructured — verify it still functions correctly.
+
+TagihanTab — Generate SPP with pro-rata. Generate for a month with pro-rata enabled. Confirm: correct number of tagihan records created, each with the pro-rata nominal, the correct periode string, and matching jurnal entries. Confirm the preview correctly showed N santri before submitting.
+
+KonfirmasiTransferModal — Konfirmasi then check TagihanTab. After confirming a transfer, return to the tagihan list. Confirm the tagihan shows PAID and that the payment record appears in any detail view.
+
+WalletTab — Top-up, then immediately pay SPP via wallet. The top-up adds to saldo and the wallet mutasi. Paying via CatatPembayaranModal reads walletSantri at component mount. If WalletTab is open in the same React tree and mutates db.wallet, verify the saldo displayed in CatatPembayaranModal reflects the update (this is a pre-existing potential stale-read from component mount, not introduced by the fix, but worth verifying).
+
+DaftarPage — Full registration with biayaFormulir > 0. Submit the complete form with payment done. Confirm: all 6 arrays have new records, page navigates to /status, and isSubmitting returns to false.
+
+DaftarPage — Registration with biayaFormulir === 0 or paymentDone === false. The conditional block if (biayaFormulir > 0 && paymentDone) is unchanged. Confirm registration still completes without tagihan/pembayaran/jurnal records.
+
+6. Priority Order for Review
+Highest risk — review first: DaftarPage.tsx handleSubmit()
+
+Reasons: largest write set (6 arrays), async function with setTimeout boundary before the snapshot, most downstream impact (a bad registration is the hardest to detect and correct), and no user feedback on failure. The catch block calls setIsSubmitting(false) which stops the spinner but gives no indication to the user that their registration failed. A user seeing the form re-enable with no message could click Submit again and attempt a double registration. The silent catch is the most dangerous here because the failure mode is invisible.
+
+Second: CatatPembayaranModal.tsx commitPembayaran() — kwitansi counter order
+
+This is the highest-volume path in the system and the one with the most behavioral changes. The nextKwitansiNo() reordering and the orphan-write fix are both correct, but they touch behavior that existed before. Any regression here affects every payment recorded through the primary teller workflow.
+
+Third: KonfirmasiTransferModal.tsx handleKonfirmasi() — silent catch
+
+The teller confirms a transfer. If persistDb fails silently, the teller sees nothing change. They may try again. If they do, the snapshot at the top of handleKonfirmasi() now reflects the already-rolled-back state — functionally harmless, but the user experience is a modal that absorbs clicks with no response. No error message, no toast, nothing. This is the most operationally confusing failure mode in the set.
+
+
+
+
+

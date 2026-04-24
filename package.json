@@ -1,0 +1,16 @@
+{
+  "name": "pesantren-os",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:portal": "npm run dev --workspace=apps/portal",
+    "dev:panel": "npm run dev --workspace=apps/panel",
+    "dev:admin": "npm run dev --workspace=apps/admin",
+    "build:portal": "npm run build --workspace=apps/portal",
+    "build:panel": "npm run build --workspace=apps/panel",
+    "build:admin": "npm run build --workspace=apps/admin"
+  }
+}

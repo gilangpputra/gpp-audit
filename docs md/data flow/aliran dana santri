@@ -1,0 +1,292 @@
+Alur Aliran Dana Santri — End to End
+
+══════════════════════════════════════════════════════
+FASE 0 — PENDAFTARAN & BIAYA FORMULIR
+══════════════════════════════════════════════════════
+
+[CALON SANTRI / ORANG TUA]
+  │
+  ├─ Buka portal, isi form pendaftaran 5 langkah
+  │    → db.calonSantri (CREATE)
+  │    → db.pendaftaran status: DRAFT
+  │
+  ├─ Step 5: Pilih metode bayar formulir
+  │    (VA / QRIS / Transfer Manual)
+  │
+  ├─ Selesaikan pembayaran
+  │    → db.tagihan CREATE (tipe: FORMULIR, status: UNPAID)
+  │    → db.pembayaran CREATE
+  │    → db.jurnalAkuntansi: Debit 1001 → Kredit 4005
+  │    → db.pendaftaran status: SUBMITTED
+  │
+  └─ Portal tampilkan: "Pendaftaran diterima, menunggu verifikasi"
+
+[KOORDINATOR PPSB — Panel]
+  │
+  ├─ Lihat pendaftaran masuk di PendaftarPage
+  ├─ Verifikasi dokumen (BerkasTab)
+  │    → db.dokumenPendaftaran status per dokumen: DITERIMA / DITOLAK
+  │
+  └─ Jadwalkan ujian seleksi
+
+══════════════════════════════════════════════════════
+FASE 1 — SELEKSI & KELULUSAN
+══════════════════════════════════════════════════════
+
+[PENGUJI]
+  │
+  └─ Input nilai per komponen ujian (PpsbPenilaianPage)
+       → db.hasilUjian (nilai per komponen, editLog)
+
+[PANITIA PPSB]
+  │
+  ├─ Monitor semua nilai, finalisasi hasil
+  │    → db.hasilUjian status: FINAL
+  │
+  ├─ Proses kelulusan
+  │    → db.kelulusan (LULUS / TIDAK_LULUS / LULUS_BERSYARAT)
+  │
+  └─ Pendaftar yang TIDAK LULUS:
+       → db.pendaftaran status: DITOLAK
+       → Alur refund formulir jika diminta
+            → db.pengajuanPembatalan
+            → KP approve → jurnal reversal:
+              Debit 4005 → Kredit 1001
+
+══════════════════════════════════════════════════════
+FASE 2 — DAFTAR ULANG & UANG PANGKAL
+══════════════════════════════════════════════════════
+
+[ORANG TUA — Portal]
+  │
+  └─ Terima informasi lulus, buka DaftarUlangOrtuPage
+       → Konfirmasi daftar ulang, isi data tambahan
+
+[TELLER / BENDAHARA — Panel]
+  │
+  ├─ Terima pembayaran Uang Pangkal
+  │    (Tunai / Transfer / QRIS / Wallet / VA)
+  │
+  ├─ Catat di CatatPembayaranModal
+  │    → db.tagihan (tipe: UANG_PANGKAL) status: PAID
+  │    → db.pembayaran CREATE
+  │    → db.jurnalAkuntansi:
+  │         Tunai  → Debit 1001 → Kredit 4002
+  │         Bank   → Debit 1002 → Kredit 4002
+  │         Wallet → Debit 2101 → Kredit 4002
+  │
+  └─ Guard: tidak bisa catat jika periode akuntansi DITUTUP
+
+[ORANG TUA — Upload Bukti Transfer]
+  │
+  ├─ Modal dua tab:
+  │    Tab 1 — Transfer Manual:
+  │         Tampil rekening dari db.siteConfig.rekeningBank
+  │         Upload bukti → db.tagihan.buktiTransfer
+  │         → tagihan status tetap UNPAID + menunggu konfirmasi
+  │
+  │    Tab 2 — VA / QRIS (simulasi):
+  │         Tampil instruksi bayar
+  │         Klik "Simulasi Bayar"
+  │         → db.pembayaran CREATE
+  │         → db.jurnalAkuntansi: Debit 1002 → Kredit 4002
+  │         → tagihan status: PAID
+  │
+  └─ [TELLER] Konfirmasi transfer manual di KonfirmasiTransferModal
+       → Approve: push jurnal Debit 1002 → Kredit 4002
+       → Tolak: status kembali UNPAID, ortu perlu upload ulang
+
+══════════════════════════════════════════════════════
+FASE 3 — ONBOARDING (commitSantri — ATOMIK)
+══════════════════════════════════════════════════════
+
+[KOORDINATOR PPSB]
+  │
+  └─ Klik "Commit Santri" di PpsbOnboardingPage
+       │
+       ├─ CREATE db.masterSantri
+       │    (copy dari calonSantri + data tambahan)
+       │    → validasi NIS tidak duplikat
+       │
+       ├─ CREATE db.walletSantri (saldo: 0)
+       │
+       ├─ CREATE db.tagihan (tipe: SPP, bulan pertama)
+       │    → nominal dari db.jenisTagihan (bukan hardcode)
+       │    → pro-rata jika masuk di tgl 11–20 atau 21–31
+       │
+       ├─ CREATE db.akunOrtu
+       │    → cek duplikat by email_ortu
+       │    → jika sudah ada (kakak kandung), append santriId
+       │
+       ├─ CREATE db.akunSantri
+       │
+       ├─ UPDATE db.pendaftaran status: AKTIF
+       │
+       └─ Jika gagal di titik manapun → ROLLBACK semua
+            (tidak ada partial state)
+
+══════════════════════════════════════════════════════
+FASE 4 — SPP RUTIN BULANAN
+══════════════════════════════════════════════════════
+
+[SISTEM — otomatis / manual trigger oleh Teller]
+  │
+  ├─ Setiap bulan, Teller buka TagihanTab
+  │
+  ├─ Guard 1: Cek periode akuntansi bulan ini
+  │    → Jika DITUTUP → error toast, generate diblokir
+  │
+  ├─ Generate SPP massal untuk semua santri aktif
+  │    → Nominal dari db.jenisTagihan per lembaga
+  │    → Cek db.penerimaanBeasiswaFinance yang AKTIF
+  │         → Jika ada beasiswa potongan → nominal dikurangi otomatis
+  │    → Pro-rata dari config (100/66/33 bisa diubah)
+  │    → db.tagihan CREATE per santri (status: UNPAID)
+  │
+  └─ Tagihan yang melewati jatuh_tempo
+       → status auto-update ke OVERDUE
+       → Muncul di AgingPiutangPage (0–30, 31–60, 61–90,
+         91–180, >180 hari)
+       → DendaPage bisa hitung + terapkan denda otomatis
+
+══════════════════════════════════════════════════════
+PEMBAYARAN SPP (3 Channel)
+══════════════════════════════════════════════════════
+
+Channel A — Teller Panel (langsung)
+  │
+  ├─ Teller buka CatatPembayaranModal
+  ├─ Guard: tagihan sudah PAID → disabled
+  ├─ Input nominal (bisa partial)
+  │    → db.tagihan update jumlahDibayar + sisaTagihan
+  │    → status: PARTIAL (jika belum lunas) / PAID (jika lunas)
+  │    → db.pembayaran CREATE
+  │    → db.jurnalAkuntansi per metode:
+  │         Split Tunai+Wallet:
+  │           Entry 1: Debit 1001 → Kredit 4001 (porsi tunai)
+  │           Entry 2: Debit 2101 → Kredit 4001 (porsi wallet)
+  └─ Guard: tidak bisa posting ke periode yang sudah DITUTUP
+
+Channel B — Portal Ortu (Transfer Manual)
+  │
+  ├─ Ortu buka modal Bayar → Tab Transfer Manual
+  ├─ Sistem tampilkan rekening dari db.siteConfig.rekeningBank
+  ├─ Ortu transfer via bank, upload bukti
+  │    → db.tagihan.buktiTransfer = { url, status: 'menunggu' }
+  │    → status tagihan TETAP UNPAID (belum konfirmasi)
+  └─ Teller konfirmasi di KonfirmasiTransferModal
+       → Approve → push jurnal Debit 1002 → Kredit 4001
+       → Tolak → ortu harus upload ulang
+
+Channel C — Portal Ortu (VA / QRIS Simulasi)
+  │
+  ├─ Ortu buka modal → Tab VA/QRIS
+  ├─ Pilih metode, lihat instruksi
+  ├─ Klik "Simulasi Bayar Sekarang"
+  │    → db.pembayaran CREATE (referensi: portal_ortu_[id])
+  │    → db.tagihan status: PAID
+  │    → db.jurnalAkuntansi: Debit 1002 → Kredit 4001
+  └─ JurnalOtomatisPage panel langsung tampilkan entry baru
+
+══════════════════════════════════════════════════════
+FASE 5 — WALLET SANTRI (penggunaan sehari-hari)
+══════════════════════════════════════════════════════
+
+TOP-UP WALLET
+
+[TELLER — Panel]
+  ├─ WalletTab → input nominal top-up
+  ├─ db.walletSantri.saldo += nominal
+  ├─ db.mutasiWallet CREATE (tipe: KREDIT)
+  └─ db.jurnalAkuntansi: Debit 1001 → Kredit 2101
+
+[ORANG TUA — Portal]
+  ├─ WalletOrtuPage → input nominal
+  ├─ Guard: wallet SUSPENDED → diblokir, pesan error
+  ├─ Guard: idempotent check (tidak bisa double top-up)
+  ├─ db.walletSantri.saldo += nominal
+  ├─ db.mutasiWallet CREATE (tipe: KREDIT)
+  └─ db.jurnalAkuntansi: Debit 1002 → Kredit 2101
+
+TRANSAKSI POS
+
+[SANTRI — tap kartu NFC / kasir input NIS]
+  │
+  ├─ PosWalletSearch cari santri
+  │    → Guard: status SUSPENDED → blokir
+  │    → Guard: saldo < total → blokir
+  │    → Guard: saldo < limitPerTransaksi → blokir
+  │
+  ├─ Kasir konfirmasi → createTransaksi()
+  │    → db.transaksiPOS CREATE
+  │    → db.walletSantri.saldo -= total
+  │    → db.mutasiWallet CREATE (tipe: DEBIT)
+  │    → db.jurnalAkuntansi: Debit 2101 → Kredit 4008
+  │
+  └─ VOID transaksi (jika perlu)
+       → db.transaksiPOS status: VOID
+       → db.walletSantri.saldo += nominal (restore)
+       → db.mutasiWallet CREATE (tipe: KREDIT, label: VOID)
+       → db.jurnalAkuntansi REVERSAL:
+            Debit 4008 → Kredit 2101
+            (breakdown per metode jika split payment)
+
+══════════════════════════════════════════════════════
+FASE 6 — PEMBATALAN & REFUND
+══════════════════════════════════════════════════════
+
+[ORANG TUA]
+  └─ Ajukan pembatalan di portal
+
+[KOORDINATOR PPSB]
+  ├─ Review pengajuan di PembatalanPage
+  ├─ Sistem kalkulasi otomatis:
+  │    Total dibayar (SPP + UP + dll)
+  │    − Tunggakan aktif yang belum bayar
+  │    − Saldo wallet santri (ikut diperhitungkan)
+  │    = Nominal refund maksimal
+  │
+  ├─ KP input nominal refund (tidak bisa > kalkulasi)
+  ├─ Input rekening tujuan refund
+  ├─ Approve → prosesRefund():
+  │    → db.pengajuanPembatalan statusRefund: SELESAI
+  │    → db.pembayaran CREATE (tipe: REFUND, nominal negatif)
+  │    → db.jurnalAkuntansi REVERSAL:
+  │         Debit 4001/4002 → Kredit 1001/1002
+  │    → db.masterSantri status: NONAKTIF
+  │    → db.walletSantri status: DITUTUP
+  │
+  └─ Bendahara eksekusi transfer ke rekening tujuan refund
+
+══════════════════════════════════════════════════════
+MUARA AKHIR — FINANCE PANEL
+══════════════════════════════════════════════════════
+
+Semua transaksi di atas → masuk ke:
+
+JurnalOtomatisPage
+  └─ Semua entry double-entry dari semua channel
+       (formulir, UP, SPP, wallet, POS, void, refund)
+
+BukuBesarPage
+  └─ Filter per akun COA → trace semua mutasi
+       1001 Kas Tunai
+       1002 Kas Bank
+       2101 Dana Titipan Wallet Santri
+       4001 Pendapatan SPP
+       4002 Pendapatan Uang Pangkal
+       4005 Pendapatan Formulir
+       4008 Pendapatan Unit Usaha (POS)
+       5009 Beban Beasiswa
+
+LaporanLabaRugi / Neraca / ArusKas
+  └─ Mencerminkan SEMUA transaksi dari semua channel
+       (bukan hanya yang diinput teller)
+
+AgingPiutangPage
+  └─ Tagihan OVERDUE per bucket waktu
+       0–30 / 31–60 / 61–90 / 91–180 / >180 hari
+
+DashboardTab Finance
+  └─ KPI cards: Total Tagihan · Terkumpul · Tunggakan · Saldo Wallet
+Ini kondisi setelah batch 1–7 dieksekusi. Setiap panah di atas sudah punya journal entry yang benar dan bisa di-audit di Buku Besar.
